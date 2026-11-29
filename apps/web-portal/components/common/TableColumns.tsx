@@ -108,11 +108,11 @@ export function useTableColumns<T>(key: string, columns: TableColumn<T>[], defau
     </div></details> };
 }
 
-export function OverviewTable<T>({ preferenceKey, columns, rows, rowKey, onRow, rowClassName, groupBy, viewportClassName, exportName }: {
+export function OverviewTable<T>({ preferenceKey, columns, rows, rowKey, onRow, rowClassName, groupBy, viewportClassName, exportName, defaultVisibleIds }: {
   preferenceKey: string; columns: TableColumn<T>[]; rows: T[]; rowKey: (item: T) => string; onRow?: (item: T) => void; rowClassName?: (item: T) => string;
-  groupBy?: { getKey: (item: T) => string; order: readonly string[] }; viewportClassName?: string; exportName?: string;
+  groupBy?: { getKey: (item: T) => string; order: readonly string[] }; viewportClassName?: string; exportName?: string; defaultVisibleIds?: string[];
 }) {
-  const config = useTableColumns(preferenceKey, columns);
+  const config = useTableColumns(preferenceKey, columns, defaultVisibleIds);
   const [filters, setFilters] = useState<Record<string, string>>({});
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const filtered = config.sorted(rows.filter((item) => config.visible.every((column) =>

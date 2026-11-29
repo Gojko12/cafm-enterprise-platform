@@ -303,4 +303,18 @@
 // redirecting to the closest new tab.
 // MASTER_SPEC Section 131.
 
-export const PLATFORM_VERSION = "V81";
+// V82 (Section 132) Trades assignments table like Equipment: the
+// Long Job Main / Deputy Managers by Trade list in People & Permissions
+// (Roles & Permissions, Trades: Main & Deputy) now uses the shared
+// OverviewTable, so it gains the per-column header filter row, the
+// column show/hide/reorder/resize menu, column-header sorting and the
+// built-in Excel export, plus a new ⚙ Filters dropdown (field filters +
+// advanced AND/OR conditions, the Equipment Registry experience) and a
+// details panel that opens on the right side on row click: the list and
+// the details each scroll on their own with the column headers staying
+// visible, so even a selection at row 100 keeps the details visible.
+// Edit, the notification toggle and delete (now with a confirmation)
+// moved into the details panel; the Add Assignment form is unchanged.
+// MASTER_SPEC Section 132.
+
+export const PLATFORM_VERSION = "V82";
