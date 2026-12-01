@@ -317,6 +317,16 @@
 // moved into the details panel; the Add Assignment form is unchanged.
 // MASTER_SPEC Section 132.
 
+// V85 (Section 135) AutoCAD Architecture room outlines: the DXF parser now
+// handles rings that touch themselves (door notches traced out-and-back,
+// shafts traced inline; the inner loop becomes a hole with its area
+// subtracted), auto-corrects a lying unit header (metres claimed while
+// every coordinate is a millimetre) from the drawing size, never treats
+// area texts like 24.52m2 as room codes, and lets a shaft outline whose
+// label is stacked metres away claim its code by matching the code's drawn
+// area label. Shared ring geometry moved to lib/cad-geometry.ts.
+// MASTER_SPEC Section 135.
+
 // V84 (Section 134) Real CAD layer support: rooms are now also derived
 // from wall lines (Revit/AutoCAD exports with no room polylines), labels
 // on any layer are read (codes may start with a dash), Python "No room
@@ -326,4 +336,4 @@
 
 // V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
 // draw them under the room overlays, align tool, Supabase Storage bucket.
-export const PLATFORM_VERSION = "V84";
+export const PLATFORM_VERSION = "V85";

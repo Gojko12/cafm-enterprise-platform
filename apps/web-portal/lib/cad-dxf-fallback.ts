@@ -1,4 +1,5 @@
-type Point = [number, number];
+import { contains, dedupeRingPoints, groupLoops, isSelfIntersecting, polygonArea, splitAtRepeatedVertices, type Point } from "./cad-geometry";
+
 type Pair = { code: number; value: string };
 type Entity = { type: string; fields: Pair[] };
 type Segment = [Point, Point];
@@ -21,49 +22,16 @@ type Segment = [Point, Point];
  *   walls as LINEs, rooms only as labels): build a planar graph from wall
  *   layers, close door-width gaps, walk the faces, keep faces that look
  *   like rooms and carry a room label.
+ *
+ * V85 (Section 135): real AutoCAD Architecture exports. Room outlines often
+ * touch themselves (a door notch traced out-and-back, an inner shaft traced
+ * inline), so rings are split at repeated vertices and nested loops become
+ * holes (lib/cad-geometry.ts). The DXF unit header often lies (claims metres
+ * while every coordinate is a millimetre), so the unit is auto-corrected
+ * from the drawing size. Area texts like "24.52M2" are never room codes. A
+ * room whose label sits stacked metres away from a tiny outline can claim
+ * an unused code when its area matches the code's drawn area label.
  */
-
-function contains(ring: Point[], point: Point): boolean {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [xi, yi] = ring[i];
-    const [xj, yj] = ring[j];
-    if ((yi > point[1]) !== (yj > point[1]) && point[0] < (xj - xi) * (point[1] - yi) / (yj - yi) + xi) {
-      inside = !inside;
-    }
-  }
-  return inside;
-}
-
-function polygonArea(ring: Point[]): number {
-  return Math.abs(ring.reduce((sum, point, index) => {
-    const next = ring[(index + 1) % ring.length];
-    return sum + point[0] * next[1] - next[0] * point[1];
-  }, 0)) / 2;
-}
-
-function isSelfIntersecting(ring: Point[]): boolean {
-  const orientation = (a: Point, b: Point, c: Point) =>
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-  const overlaps = (a: Point, b: Point, c: Point, d: Point) => {
-    const abC = orientation(a, b, c);
-    const abD = orientation(a, b, d);
-    const cdA = orientation(c, d, a);
-    const cdB = orientation(c, d, b);
-    if (abC === 0 || abD === 0 || cdA === 0 || cdB === 0) {
-      return Math.max(Math.min(a[0], b[0]), Math.min(c[0], d[0])) <= Math.min(Math.max(a[0], b[0]), Math.max(c[0], d[0])) &&
-        Math.max(Math.min(a[1], b[1]), Math.min(c[1], d[1])) <= Math.min(Math.max(a[1], b[1]), Math.max(c[1], d[1]));
-    }
-    return (abC > 0) !== (abD > 0) && (cdA > 0) !== (cdB > 0);
-  };
-  for (let i = 0; i < ring.length; i++) {
-    for (let j = i + 1; j < ring.length; j++) {
-      if (j === i + 1 || (i === 0 && j === ring.length - 1)) continue;
-      if (overlaps(ring[i], ring[(i + 1) % ring.length], ring[j], ring[(j + 1) % ring.length])) return true;
-    }
-  }
-  return false;
-}
 
 /** Layers that always count as room boundaries. */
 const KNOWN_BOUNDARY_LAYERS = ["RM$", "A-AREA-BOUNDARY", "ROOM_POLYGONS", "BOUNDARIES", "Q-SPCQ", "A-AREA", "ROOMS", "ROOM", "RAUM"];
@@ -350,7 +318,7 @@ export function extractSimpleDxf(bytes: Buffer) {
   }
   const unitsIndex = pairs.findIndex((pair) => pair.code === 9 && pair.value === "$INSUNITS");
   const units = unitsIndex >= 0 ? Number(pairs[unitsIndex + 1]?.value) : 0;
-  const scale = new Map([[2, 0.3048], [4, 0.001], [5, 0.01], [6, 1]]).get(units);
+  let scale = new Map([[2, 0.3048], [4, 0.001], [5, 0.01], [6, 1]]).get(units);
   if (!scale) throw new Error("DXF drawing units are missing or unsupported.");
   const entities: Entity[] = [];
   let inEntities = false;
@@ -366,6 +334,32 @@ export function extractSimpleDxf(bytes: Buffer) {
   const field = (entity: Entity, code: number) => entity.fields.find((item) => item.code === code)?.value;
   const notes: string[] = [];
 
+  // The unit header often lies (an AutoCAD drawing can claim metres while every
+  // coordinate is a millimetre number). Sanity-check it against the drawing size
+  // and fall back to a unit that makes the size plausible.
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const entity of entities) {
+    for (const item of entity.fields) {
+      const value = Number(item.value);
+      if (!Number.isFinite(value)) continue;
+      if (item.code === 10 || item.code === 11) { if (value < minX) minX = value; if (value > maxX) maxX = value; }
+      if (item.code === 20 || item.code === 21) { if (value < minY) minY = value; if (value > maxY) maxY = value; }
+    }
+  }
+  if (Number.isFinite(minX) && Number.isFinite(maxX) && maxX > minX) {
+    const span = Math.max(maxX - minX, maxY - minY);
+    const plausible = (candidate: number) => span * candidate >= 0.5 && span * candidate <= 3000;
+    const unitNames: Record<number, string> = { 1: "inches", 2: "feet", 4: "millimetres", 5: "centimetres", 6: "metres" };
+    if (!plausible(scale)) {
+      const alternative = ([[4, 0.001], [5, 0.01], [2, 0.3048], [1, 0.0254], [6, 1]] as [number, number][])
+        .find(([, candidate]) => plausible(candidate));
+      if (alternative) {
+        scale = alternative[1];
+        notes.push(`DXF header says ${unitNames[units] ?? `unit ${units}`} but the drawing spans ${(span * scale).toFixed(1)} m; treating coordinates as ${unitNames[alternative[0]]}.`);
+      }
+    }
+  }
+
   // Labels: room numbers/names as TEXT or MTEXT on any layer.
   const labels = entities
     .filter((entity) => entity.type === "TEXT" || entity.type === "MTEXT")
@@ -374,7 +368,12 @@ export function extractSimpleDxf(bytes: Buffer) {
       point: [Number(field(entity, 10)) * scale, Number(field(entity, 20)) * scale] as Point,
     }))
     .filter((label) => Number.isFinite(label.point[0]) && Number.isFinite(label.point[1]));
-  const codeLabels = labels.filter((label) => isCodeLike(label.text));
+  const isAreaText = (text: string) => /^\d+([.,]\d+)?M2$/.test(text);
+  const codeLabels = labels.filter((label) => isCodeLike(label.text) && !isAreaText(label.text));
+  const areaLabels = labels
+    .filter((label) => isAreaText(label.text))
+    .map((label) => ({ point: label.point, value: Number(label.text.replace(/M2$/, "").replace(",", ".")) }))
+    .filter((label) => Number.isFinite(label.value));
 
   // Polyline inventory per layer (for detection and for a helpful error message).
   const polylinesByLayer = new Map<string, Entity[]>();
@@ -415,7 +414,12 @@ export function extractSimpleDxf(bytes: Buffer) {
     notes.push(reason);
   };
 
-  // Pass 1: closed room polylines on boundary layers.
+  // Pass 1: closed room polylines on boundary layers. Rings that touch
+  // themselves (door notches, inline shafts) are split into simple loops;
+  // the largest loop is the room, loops inside it are holes (their area is
+  // subtracted and labels inside them do not match).
+  type Pending = { code: string | null; area: number; ring: Point[] };
+  const pending: Pending[] = [];
   for (const entity of boundaries) {
     const xs = entity.fields.filter((item) => item.code === 10).map((item) => Number(item.value) * scale);
     const ys = entity.fields.filter((item) => item.code === 20).map((item) => Number(item.value) * scale);
@@ -432,24 +436,59 @@ export function extractSimpleDxf(bytes: Buffer) {
       continue;
     }
     const closed = (Number(field(entity, 70) ?? 0) & 1) === 1;
-    const ring: Point[] = xs.map((x, i) => [x, ys[i]]);
-    if (ring.length > 3 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]) ring.pop();
+    const ring = dedupeRingPoints(xs.map((x, i) => [x, ys[i]] as Point));
     const gap = ring.length > 2 ? Math.hypot(ring[0][0] - ring[ring.length - 1][0], ring[0][1] - ring[ring.length - 1][1]) : 0;
     if (!closed && gap > 0.002) {
       skip("An open boundary was skipped (room outlines must be closed).");
       continue;
     }
-    const area = polygonArea(ring);
-    if (!area) {
+    const loops = splitAtRepeatedVertices(ring).filter((loop) => loop.length >= 3 && polygonArea(loop) >= 0.001);
+    if (!loops.length) {
       skip("A boundary with zero area was skipped.");
       continue;
     }
-    if (isSelfIntersecting(ring)) {
-      skip("A self-intersecting boundary was skipped.");
-      continue;
+    for (const group of groupLoops(loops)) {
+      if (isSelfIntersecting(group.outer)) {
+        skip("A self-intersecting boundary was skipped.");
+        continue;
+      }
+      const area = polygonArea(group.outer) - group.holes.reduce((sum, hole) => sum + polygonArea(hole), 0);
+      if (!area) {
+        skip("A boundary with zero area was skipped.");
+        continue;
+      }
+      const matched = codeLabels.find((label) =>
+        contains(group.outer, label.point) && !group.holes.some((hole) => contains(hole, label.point)));
+      pending.push({ code: matched?.text ?? null, area, ring: group.outer });
     }
-    const matched = codeLabels.filter((label) => contains(ring, label.point));
-    addRoom(matched[0]?.text ?? "", area, ring);
+  }
+
+  // Rooms without an enclosed code label: shaft annotations are often stacked
+  // metres away from their tiny outlines, so containment cannot pair them.
+  // Such a room claims an unused code when its area matches the code's own
+  // drawn area label (e.g. "0.09M2" beside "S141").
+  if (pending.length) {
+    const claimed = new Set(pending.map((item) => item.code).filter((code): code is string => Boolean(code)));
+    for (const item of pending) {
+      if (item.code) continue;
+      const candidates = codeLabels
+        .filter((label) => !claimed.has(label.text))
+        .filter((label) => {
+          const drawn = areaLabels
+            .map((area) => ({ area, d: Math.hypot(area.point[0] - label.point[0], area.point[1] - label.point[1]) }))
+            .sort((a, b) => a.d - b.d)[0];
+          return drawn && Math.abs(drawn.area.value - item.area) <= Math.max(0.02, drawn.area.value * 0.02);
+        });
+      if (candidates.length === 1) {
+        item.code = candidates[0].text;
+        claimed.add(candidates[0].text);
+        notes.push(`Room code ${item.code} was assigned by area match (${item.area.toFixed(2)} m2): its label sits away from the outline.`);
+      }
+    }
+    for (const item of pending) addRoom(item.code ?? "", item.area, item.ring);
+    const usedNow = new Set(pending.map((item) => item.code).filter((code): code is string => Boolean(code)));
+    const missing = [...new Set(codeLabels.filter((label) => !usedNow.has(label.text)).map((label) => label.text))];
+    if (missing.length) skip(`No room outline was found for: ${missing.join(", ")}.`);
   }
 
   // Pass 2: no room polylines found; derive rooms from the wall graph instead.
@@ -510,7 +549,7 @@ export function extractSimpleDxf(bytes: Buffer) {
         for (let i = 0; i < faces.length; i++) {
           const code = assign.get(i);
           if (!code) continue;
-          if (nearestInfo.has(i)) notes.push(`Room ${code} matched the outline nearest to its label (${Math.round(nearestInfo.get(i) as number * 1000)} mm).`);
+          if (nearestInfo.has(i)) notes.push(`Room ${code} matched the outline nearest to its label (${Math.round((nearestInfo.get(i) as number) * 1000)} mm).`);
           addRoom(code, faces[i].area, faces[i].ring);
         }
         const matchedCodes = new Set([...assign.values()]);
