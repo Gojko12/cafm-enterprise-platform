@@ -29,21 +29,27 @@ function sanitizeName(value: string): string {
 }
 
 async function ensureBucket(url: string, key: string) {
-  const response = await fetch(`${url}/rest/v1/storage.buckets`, {
+  // V86 (Section 136): bucket creation used the PostgREST endpoint
+  // /rest/v1/storage.buckets, which this Supabase project does not expose,
+  // so the first real plan upload failed with HTTP 404. Creation now goes
+  // through the documented Storage API /storage/v1/bucket: check first,
+  // create when missing, tolerate an already-existing bucket, and give a
+  // clear hint when the configured key may not create buckets.
+  const headers = { "apikey": key, "Authorization": `Bearer ${key}` };
+  const existing = await fetch(`${url}/storage/v1/bucket/cad-plans`, { headers });
+  if (existing.ok) return;
+  const created = await fetch(`${url}/storage/v1/bucket`, {
     method: "POST",
-    headers: {
-      "apikey": key,
-      "Authorization": `Bearer ${key}`,
-      "Content-Type": "application/json",
-      "Prefer": "resolution=ignore-duplicates",
-    },
+    headers: { ...headers, "Content-Type": "application/json" },
     body: JSON.stringify({ id: "cad-plans", name: "cad-plans", public: true, file_size_limit: MAX_UPLOAD_BYTES }),
   });
-  // 201 created or 409 already exists are both fine; anything else surfaces below.
-  if (!response.ok && response.status !== 409) {
-    const detail = await response.text().catch(() => "");
-    throw new Error(`Could not create the cad-plans bucket (HTTP ${response.status}). ${detail.slice(0, 200)}`);
+  if (created.ok) return;
+  const detail = await created.text().catch(() => "");
+  if (/already exists|duplicate/i.test(detail)) return;
+  if (created.status === 401 || created.status === 403) {
+    throw new Error(`The Supabase key configured on the server may not create the cad-plans bucket (HTTP ${created.status}). Set SUPABASE_SERVICE_ROLE_KEY in the hosting environment. ${detail.slice(0, 120)}`);
   }
+  throw new Error(`Could not create the cad-plans bucket (HTTP ${created.status}). ${detail.slice(0, 200)}`);
 }
 
 export async function POST(request: NextRequest) {

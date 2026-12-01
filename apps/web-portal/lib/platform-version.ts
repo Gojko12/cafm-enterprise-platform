@@ -317,6 +317,14 @@
 // moved into the details panel; the Add Assignment form is unchanged.
 // MASTER_SPEC Section 132.
 
+
+// V86 (Section 136) cad-plans bucket fix: the first real plan upload failed
+// with HTTP 404 because the bucket was created via the PostgREST path
+// /rest/v1/storage.buckets, which the Supabase project does not expose.
+// Bucket creation now uses the documented Storage API /storage/v1/bucket,
+// checks existence first, tolerates an already-existing bucket, and reports
+// a clear hint when the configured key is not allowed to create buckets.
+// MASTER_SPEC Section 136.
 // V85 (Section 135) AutoCAD Architecture room outlines: the DXF parser now
 // handles rings that touch themselves (door notches traced out-and-back,
 // shafts traced inline; the inner loop becomes a hole with its area
@@ -336,4 +344,4 @@
 
 // V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
 // draw them under the room overlays, align tool, Supabase Storage bucket.
-export const PLATFORM_VERSION = "V85";
+export const PLATFORM_VERSION = "V86";
