@@ -15,7 +15,7 @@ import { FastJobModal } from "@/components/modules/FastJobModal";
 import { buildFastJobWR, type FastJobData } from "@/lib/fj-factory";
 
 export function FloorPlanViewer() {
-  const { selectedFloor: selectedFloorFromApp } = useApp();
+  const { selectedFloor: selectedFloorFromApp, setSelectedBuilding, setSelectedFloor } = useApp();
   const { data: sampleData, setData } = useCafmStore();
   const { activeSiteId, activePerson, currentUser } = useSiteContext();
   const { permissions, profile } = useActiveUserPermissions();
@@ -34,6 +34,30 @@ export function FloorPlanViewer() {
     : null;
   const selectedFloor = locator ? resolved?.floor ?? null : urlFloor ?? selectedFloorFromApp;
   const locatedRoom = resolved?.room;
+
+  // V88 (Section 138): building and floor selectors on this page. Switching
+  // updates the app-wide location context and clears a deep link, so the
+  // page stops following the old target.
+  const siteBuildings = sampleData.buildings.filter((building) => building.SiteId === activeSiteId);
+  const buildingFloors = selectedFloor
+    ? sampleData.floors.filter((item) => item.SiteId === activeSiteId && item.bl_id === selectedFloor.bl_id)
+      .sort((a, b) => (a.FloorNumber ?? 0) - (b.FloorNumber ?? 0))
+    : [];
+  const switchBuilding = (blId: string) => {
+    setLocator(null);
+    setUrlTarget(null);
+    const floors = sampleData.floors.filter((item) => item.SiteId === activeSiteId && item.bl_id === blId)
+      .sort((a, b) => (a.FloorNumber ?? 0) - (b.FloorNumber ?? 0));
+    setSelectedBuilding(siteBuildings.find((item) => item.bl_id === blId) ?? null);
+    setSelectedFloor(floors[0] ?? null);
+  };
+  const switchFloor = (levelName: string) => {
+    setLocator(null);
+    setUrlTarget(null);
+    const floor = buildingFloors.find((item) => item.LevelName === levelName) ?? null;
+    setSelectedBuilding(floor ? siteBuildings.find((item) => item.bl_id === floor.bl_id) ?? null : null);
+    setSelectedFloor(floor);
+  };
 
   const [zoomLevel, setZoomLevel] = useState(1);
   const [panX, setPanX] = useState(0);
@@ -184,6 +208,17 @@ export function FloorPlanViewer() {
         <div className="max-w-6xl mx-auto flex items-center justify-between">
           <div>
             <h1 className="text-2xl font-bold text-gray-900">Floor Plan: {selectedFloor.LevelName}</h1>
+            {/* V88 (Section 138): switch building and floor directly here. */}
+            <div className="mt-1 flex items-center gap-2">
+              <select aria-label="Building" value={selectedFloor.bl_id} onChange={(event) => switchBuilding(event.target.value)}
+                className="rounded border border-gray-300 bg-white px-2 py-1 text-sm">
+                {siteBuildings.map((building) => <option key={building.bl_id} value={building.bl_id}>{building.Name} ({building.bl_id})</option>)}
+              </select>
+              <select aria-label="Floor" value={selectedFloor.LevelName} onChange={(event) => switchFloor(event.target.value)}
+                className="rounded border border-gray-300 bg-white px-2 py-1 text-sm">
+                {buildingFloors.map((floor) => <option key={floor.LevelName} value={floor.LevelName}>{floor.LevelName}</option>)}
+              </select>
+            </div>
             <p className="text-sm text-gray-600">
               {selectedFloor.GrossAreaM2} m² • {roomsInFloor.length} rooms
             </p>

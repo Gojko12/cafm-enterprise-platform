@@ -334,6 +334,15 @@
 // note). The lib/locations.ts helpers isCadImportedRoom and
 // cadRoomRemovalPlan mirror the per-room delete guards.
 // MASTER_SPEC Section 137.
+
+// V88 (Section 138) floor plan visibility everywhere: the Floor Plans page
+// gains Building and Floor dropdowns in its header (switching updates the
+// app-wide location context and clears any deep link), and the Locations
+// details panels show a compact plan preview of the selected floor (room
+// outlines with codes, the uploaded CAD drawing underneath, click a room
+// to jump to it; the room panel highlights the selected room). New
+// component locations/FloorPlanPreview.tsx reuses CadPlanLayer.
+// MASTER_SPEC Section 138.
 // V85 (Section 135) AutoCAD Architecture room outlines: the DXF parser now
 // handles rings that touch themselves (door notches traced out-and-back,
 // shafts traced inline; the inner loop becomes a hole with its area
@@ -353,4 +362,4 @@
 
 // V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
 // draw them under the room overlays, align tool, Supabase Storage bucket.
-export const PLATFORM_VERSION = "V87";
+export const PLATFORM_VERSION = "V88";

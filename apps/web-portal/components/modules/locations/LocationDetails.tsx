@@ -7,6 +7,7 @@ import React, { useState } from "react";
 import { Building2, Layers, DoorOpen, Pencil, Plus, Trash2, Power } from "lucide-react";
 import type { Building, Floor, Room } from "@cafm/shared-schema";
 import { CadUpload } from "@/components/modules/CadUpload";
+import { FloorPlanPreview } from "./FloorPlanPreview";
 import type { DemoData } from "@/lib/cafm-data";
 import {
   buildingStats,
@@ -147,6 +148,7 @@ export function LocationDetailsPanel({
         <div className={tile}><p className={tileValue}>{stats.desks}</p><p className={tileLabel}>Desks</p></div>
         <div className={tile}><p className={tileValue}>{stats.openWrCount}</p><p className={tileLabel}>Open WRs</p></div>
       </div>
+      <FloorPlanPreview data={data} siteId={siteId} buildingId={floor.bl_id} levelName={floor.LevelName} onSelectRoom={onJumpRoom} />
       <section className="rounded-lg border p-3">
         <div className={row}><p className={rowKey}>Floor number</p><p className={rowValue}>{floor.FloorNumber ?? <span className="text-slate-400">Not set</span>}</p></div>
         <div className={row}><p className={rowKey}>Gross area</p><p className={rowValue}>{floor.GrossAreaM2 !== undefined ? `${floor.GrossAreaM2.toLocaleString()} m²` : <span className="text-slate-400">Not set</span>}</p></div>
@@ -208,6 +210,7 @@ export function LocationDetailsPanel({
         <div className={tile}><p className={tileValue}>{stats.desks}</p><p className={tileLabel}>Desks</p></div>
         <div className={tile}><p className={tileValue}>{stats.openWrCount}</p><p className={tileLabel}>Open WRs</p></div>
       </div>
+      <FloorPlanPreview data={data} siteId={siteId} buildingId={room.bl_id} levelName={room.LevelName} highlightRoomCode={room.RoomCode} onSelectRoom={onJumpRoom} />
       <section className="rounded-lg border p-3">
         <div className={row}><p className={rowKey}>Category</p><p className={rowValue}>{absent(room.RoomCategory)}</p></div>
         <div className={row}><p className={rowKey}>Usage</p><p className={rowValue}>{absent(room.Usage)}</p></div>
