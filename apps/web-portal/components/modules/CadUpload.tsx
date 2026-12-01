@@ -24,6 +24,7 @@ const resultSchema = z.object({
     desk_type: z.string(),
     is_permanent: z.boolean(),
   })),
+  notes: z.array(z.string()).optional(),
 });
 
 export function CadUpload({ floor }: { floor: Floor }) {
@@ -84,7 +85,8 @@ export function CadUpload({ floor }: { floor: Floor }) {
         })));
         return { ...current, rooms, desks };
       });
-      setMessage(`Imported ${parsed.rooms.length} rooms; ${parsed.desks.length} desks extracted.`);
+      const summary = `Imported ${parsed.rooms.length} rooms; ${parsed.desks.length} desks extracted.`;
+      setMessage(parsed.notes?.length ? `${summary} ${parsed.notes.join(" ")}` : summary);
     } catch (error) {
       console.error("CAD upload failed", error);
       setMessage(error instanceof Error ? error.message : "CAD upload failed.");

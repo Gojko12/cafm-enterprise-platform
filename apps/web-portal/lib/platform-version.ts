@@ -317,6 +317,13 @@
 // moved into the details panel; the Add Assignment form is unchanged.
 // MASTER_SPEC Section 132.
 
+// V84 (Section 134) Real CAD layer support: rooms are now also derived
+// from wall lines (Revit/AutoCAD exports with no room polylines), labels
+// on any layer are read (codes may start with a dash), Python "No room
+// boundaries" falls back to the improved TS engine, extraction reports
+// notes, and the plan overlay gains an Auto-fit button.
+// MASTER_SPEC Section 134.
+
 // V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
 // draw them under the room overlays, align tool, Supabase Storage bucket.
-export const PLATFORM_VERSION = "V83";
+export const PLATFORM_VERSION = "V84";

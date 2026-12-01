@@ -62,6 +62,9 @@ export async function POST(request: Request) {
       if (error instanceof Error && "code" in error && error.code === "ENOENT") {
         return NextResponse.json(extractSimpleDxf(bytes));
       }
+      if (error instanceof Error && /No room boundaries/i.test(error.message)) {
+        return NextResponse.json(extractSimpleDxf(bytes));
+      }
       throw error;
     }
   } catch (error) {

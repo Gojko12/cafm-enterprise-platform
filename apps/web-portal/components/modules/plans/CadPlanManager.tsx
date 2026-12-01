@@ -23,6 +23,7 @@ function formatSize(bytes: number): string {
 
 export function CadPlanManager({
   floor,
+  viewBox,
   planVisible,
   setPlanVisible,
   planOpacity,
@@ -33,6 +34,7 @@ export function CadPlanManager({
   setDraftTransform,
 }: {
   floor: Floor;
+  viewBox: { minX: number; minY: number; width: number; height: number };
   planVisible: boolean;
   setPlanVisible: (value: boolean) => void;
   planOpacity: number;
@@ -158,6 +160,37 @@ export function CadPlanManager({
     setDraftTransform(draftTransform ? { ...draftTransform, scale: Math.min(10, Math.max(0.1, Math.round(draftTransform.scale * factor * 1000) / 1000)) } : draftTransform);
   }
 
+  // V84 (Section 134): Auto-fit scales the whole drawing so it covers the
+  // rooms shown, and centres it on them. For a DXF whose rooms were also
+  // extracted with "Upload DXF" this is normally unnecessary: the drawing
+  // already sits on the same coordinates and lines up on its own.
+  async function autoFit() {
+    if (!activePlan) return;
+    if (activePlan.format === "dxf") {
+      try {
+        const rendered = await fetchAndRenderDxf(activePlan.id, activePlan.publicUrl);
+        const drawingWidth = rendered.maxX - rendered.minX;
+        const drawingHeight = rendered.maxY - rendered.minY;
+        if (drawingWidth <= 0 || drawingHeight <= 0) {
+          setStatus("Auto-fit needs a drawing with drawable content.");
+          return;
+        }
+        const fit = Math.min(viewBox.width / drawingWidth, viewBox.height / drawingHeight);
+        setDraftTransform({
+          offsetX: Math.round((viewBox.minX - rendered.minX * fit + (viewBox.width - drawingWidth * fit) / 2) * 10000) / 10000,
+          offsetY: Math.round((viewBox.minY - rendered.minY * fit + (viewBox.height - drawingHeight * fit) / 2) * 10000) / 10000,
+          scale: Math.round(fit * 10000) / 10000,
+        });
+        setStatus("Auto-fit applied. Fine-tune by dragging if needed, then Save.");
+      } catch (error) {
+        setStatus(`Auto-fit failed: ${error instanceof Error ? error.message : "unknown error"}`);
+      }
+    } else {
+      setDraftTransform({ offsetX: 0, offsetY: 0, scale: 1 });
+      setStatus("Auto-fit applied. Fine-tune by dragging if needed, then Save.");
+    }
+  }
+
   function acceptFile(list: FileList | null) {
     const file = list?.[0];
     if (file) void uploadPlan(file);
@@ -187,12 +220,13 @@ export function CadPlanManager({
               {alignMode && draftTransform ? (
                 <div className="rounded border border-amber-300 bg-amber-50 p-3 space-y-2">
                   <p className="font-medium text-amber-900">Align the plan</p>
-                  <p className="text-xs text-amber-800">Drag the plan on the canvas to move it. Use the buttons to resize it, then Save.</p>
+                  <p className="text-xs text-amber-800">Drag the plan on the canvas to move it, or press Auto-fit to scale it to the rooms. Then Save.</p>
                   <div className="flex items-center gap-2">
                     <button type="button" onClick={() => stepScale(1 / 1.05)} className="rounded border border-amber-400 bg-white px-2 py-1 font-medium">−5%</button>
                     <span className="w-16 text-center font-semibold">{Math.round(draftTransform.scale * 100)}%</span>
                     <button type="button" onClick={() => stepScale(1.05)} className="rounded border border-amber-400 bg-white px-2 py-1 font-medium">+5%</button>
                     <button type="button" onClick={() => setDraftTransform({ offsetX: 0, offsetY: 0, scale: 1 })} className="rounded border border-amber-400 bg-white px-2 py-1">Reset</button>
+                    <button type="button" onClick={() => void autoFit()} title="Scale the drawing to cover the rooms and centre it on them" className="rounded border border-amber-400 bg-white px-2 py-1">Auto-fit</button>
                   </div>
                   <div className="flex items-center gap-2 pt-1">
                     <button type="button" onClick={saveAlign} className="rounded bg-amber-600 px-3 py-1 font-medium text-white hover:bg-amber-700">Save position</button>

@@ -193,6 +193,7 @@ export function FloorPlanViewer() {
             <CadUpload floor={selectedFloor} />
             <CadPlanManager
               floor={selectedFloor}
+              viewBox={{ minX, minY, width: Math.max(width, 1), height: Math.max(height, 1) }}
               planVisible={planVisible}
               setPlanVisible={setPlanVisible}
               planOpacity={planOpacity}

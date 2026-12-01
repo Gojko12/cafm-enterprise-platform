@@ -18,7 +18,7 @@ def extract(path: Path) -> dict:
     scale = scales[units]
     parser = DXFAreaParser(RoomExtractionConfig(
         unit_scale=scale,
-        boundary_layers=["RM$", "A-AREA-BOUNDARY", "ROOM_POLYGONS", "BOUNDARIES"],
+        boundary_layers=["RM$", "A-AREA-BOUNDARY", "ROOM_POLYGONS", "BOUNDARIES", "Q-SPCQ", "A-AREA", "ROOMS", "ROOM", "RAUM"],
     ))
     rooms = parser.parse_dxf_file(path)
     if not rooms:
