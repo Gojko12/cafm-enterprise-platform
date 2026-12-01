@@ -111,6 +111,25 @@ export function locationDeleteBlockers(data: DemoData, siteId: string, kind: Loc
   return blockers;
 }
 
+// V87 (Section 137): CAD room cleanup for the Locations floor panel: the set
+// of CAD-imported rooms on one floor, split into removable (no references)
+// and blocked (still holds equipment, desks, work requests or PM schedules).
+export function isCadImportedRoom(room: Room): boolean {
+  return room.PolygonSource === "CAD" || room.PolygonSource === "CAD Sample";
+}
+
+export function cadRoomRemovalPlan(data: DemoData, siteId: string, floor: Floor): { removable: Room[]; blocked: Room[] } {
+  const cadRooms = data.rooms.filter((item) =>
+    item.SiteId === siteId && item.bl_id === floor.bl_id && item.LevelName === floor.LevelName && isCadImportedRoom(item));
+  const removable: Room[] = [];
+  const blocked: Room[] = [];
+  for (const room of cadRooms) {
+    if (locationDeleteBlockers(data, siteId, "room", room).length === 0) removable.push(room);
+    else blocked.push(room);
+  }
+  return { removable, blocked };
+}
+
 const urlPattern = /^https?:\/\/\S+$/i;
 
 export interface LocationFormValues {

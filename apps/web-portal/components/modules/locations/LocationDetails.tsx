@@ -14,6 +14,7 @@ import {
   formatGps,
   roomStats,
   locationDeleteBlockers,
+  isCadImportedRoom,
   type LocationKind,
 } from "@/lib/locations";
 
@@ -63,6 +64,7 @@ function DeleteButton({ kind, blockers, onDelete }: { kind: LocationKind; blocke
 export function LocationDetailsPanel({
   kind, building, floor, room, data, siteId, canWrite,
   onEdit, onToggleActive, onDelete, onJumpBuilding, onJumpFloor, onJumpRoom, onAdd,
+  onRemoveCadRooms,
 }: {
   kind: LocationKind;
   building: Building | null;
@@ -74,6 +76,7 @@ export function LocationDetailsPanel({
   onEdit: () => void;
   onToggleActive: () => void;
   onDelete: () => void;
+  onRemoveCadRooms: () => void;
   onJumpBuilding: (building: Building) => void;
   onJumpFloor: (floor: Floor) => void;
   onJumpRoom: (room: Room) => void;
@@ -129,6 +132,7 @@ export function LocationDetailsPanel({
     const stats = floorStats(data, siteId, floor.bl_id, floor.LevelName);
     const parent = data.buildings.find((item) => item.SiteId === siteId && item.bl_id === floor.bl_id);
     const rooms = data.rooms.filter((item) => item.SiteId === siteId && item.bl_id === floor.bl_id && item.LevelName === floor.LevelName);
+    const cadRooms = rooms.filter(isCadImportedRoom);
     return <div className="space-y-4">
       <div className="flex items-start justify-between gap-3">
         <div>
@@ -159,6 +163,14 @@ export function LocationDetailsPanel({
       <section className="rounded-lg border p-3">
         <CadUpload floor={floor} />
       </section>
+      {canWrite && cadRooms.length > 0 && <section className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-amber-900">{cadRooms.length} CAD-imported room{cadRooms.length === 1 ? "" : "s"} on this floor. BIM and manually created rooms are kept.</p>
+          <button type="button" onClick={onRemoveCadRooms} className="flex items-center gap-1.5 rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-sm font-semibold text-amber-900 hover:bg-amber-100">
+            <Trash2 size={15} /> Remove CAD rooms
+          </button>
+        </div>
+      </section>}
       {canWrite && <div className="flex flex-wrap justify-end gap-2 border-t pt-3">
         <button type="button" onClick={onAdd} className={`${action} text-emerald-700 hover:bg-emerald-50`}><Plus size={15} /> Add room</button>
         <DeleteButton kind="floor" blockers={locationDeleteBlockers(data, siteId, "floor", floor)} onDelete={onDelete} />

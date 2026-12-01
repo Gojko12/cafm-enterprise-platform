@@ -18,7 +18,7 @@ import { LocationRenameHistory } from "./LocationRenameHistory";
 import { OverviewTable, type TableColumn } from "@/components/common/TableColumns";
 import { LocationDetailsPanel } from "./LocationDetails";
 import { LocationEditor, type LocationEditorTarget } from "./LocationEditor";
-import { numberOrUndefined, validateLocationForm, type LocationFormValues, type LocationKind } from "@/lib/locations";
+import { cadRoomRemovalPlan, numberOrUndefined, validateLocationForm, type LocationFormValues, type LocationKind } from "@/lib/locations";
 import { appendRenameLog, applyLocationRename, formRenameRequest, locationRenameImpact, renameLabel, type LocationRenameRequest } from "@/lib/location-rename";
 
 type Tab = LocationKind;
@@ -239,6 +239,25 @@ export function LocationsWorkbench() {
     setSelection({ kind, buildingKey: null, floorKey: null, roomKey: null });
   };
 
+  // V87 (Section 137): one-click cleanup of CAD-imported rooms on the selected
+  // floor. BIM and manually created rooms (no CAD polygon source) stay, and so
+  // do CAD rooms that still hold equipment, desks, work requests or PM targets.
+  const removeCadRooms = () => {
+    if (!selectedFloor) return;
+    const plan = cadRoomRemovalPlan(data, activeSiteId, selectedFloor);
+    if (plan.removable.length === 0) return;
+    const keptNote = plan.blocked.length > 0
+      ? ` ${plan.blocked.length} CAD room(s) that still hold equipment, desks, work requests or PM schedules stay.`
+      : "";
+    if (!window.confirm(`Remove ${plan.removable.length} CAD-imported room(s) from ${selectedFloor.LevelName}? BIM and manually created rooms are kept.${keptNote} This cannot be undone.`)) return;
+    setData((current) => {
+      const doomed = new Set(plan.removable.map((room) => `${room.SiteId}:${room.bl_id}:${room.LevelName}:${room.RoomCode}`));
+      return { ...current, rooms: current.rooms.filter((room) => !doomed.has(`${room.SiteId}:${room.bl_id}:${room.LevelName}:${room.RoomCode}`)) };
+    });
+    setSelection({ ...selection, roomKey: null });
+    setSelectedRoom(null);
+  };
+
   return <div className="p-4 lg:p-6">
     <div className="mx-auto max-w-7xl space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -278,6 +297,7 @@ export function LocationsWorkbench() {
             onEdit={() => setEditing({ kind: tab, mode: "edit", building: selectedBuilding, floor: selectedFloor, room: selectedRoom })}
             onToggleActive={() => toggleActive(tab)}
             onDelete={() => removeSelected(tab)}
+            onRemoveCadRooms={removeCadRooms}
             onAdd={() => setEditing(
               tab === "building" && selectedBuilding ? { kind: "floor", mode: "create", building: selectedBuilding } :
               tab === "floor" && selectedFloor ? { kind: "room", mode: "create", building: selectedBuilding, floor: selectedFloor } :

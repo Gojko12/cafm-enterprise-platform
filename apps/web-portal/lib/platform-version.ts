@@ -325,6 +325,15 @@
 // checks existence first, tolerates an already-existing bucket, and reports
 // a clear hint when the configured key is not allowed to create buckets.
 // MASTER_SPEC Section 136.
+
+// V87 (Section 137) CAD room cleanup: a "Remove CAD rooms" card on the
+// Locations floor details panel deletes every CAD-imported room on that one
+// floor in a single action (rooms whose polygon came from a DXF upload; BIM
+// and manually created rooms are kept, and CAD rooms that still hold
+// equipment, desks, work requests or PM schedules stay with a confirmation
+// note). The lib/locations.ts helpers isCadImportedRoom and
+// cadRoomRemovalPlan mirror the per-room delete guards.
+// MASTER_SPEC Section 137.
 // V85 (Section 135) AutoCAD Architecture room outlines: the DXF parser now
 // handles rings that touch themselves (door notches traced out-and-back,
 // shafts traced inline; the inner loop becomes a hole with its area
@@ -344,4 +353,4 @@
 
 // V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
 // draw them under the room overlays, align tool, Supabase Storage bucket.
-export const PLATFORM_VERSION = "V86";
+export const PLATFORM_VERSION = "V87";
