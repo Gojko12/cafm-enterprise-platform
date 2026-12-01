@@ -343,6 +343,12 @@
 // to jump to it; the room panel highlights the selected room). New
 // component locations/FloorPlanPreview.tsx reuses CadPlanLayer.
 // MASTER_SPEC Section 138.
+
+// V89 (Section 139) Floor Plans never strands the user: the empty
+// "Please select a floor" screen now carries the same Building selector,
+// so picking a building jumps straight to its first floor without a detour
+// through Locations. Companion to the V88 header dropdowns.
+// MASTER_SPEC Section 139.
 // V85 (Section 135) AutoCAD Architecture room outlines: the DXF parser now
 // handles rings that touch themselves (door notches traced out-and-back,
 // shafts traced inline; the inner loop becomes a hole with its area
@@ -362,4 +368,4 @@
 
 // V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
 // draw them under the room overlays, align tool, Supabase Storage bucket.
-export const PLATFORM_VERSION = "V88";
+export const PLATFORM_VERSION = "V89";

@@ -196,6 +196,12 @@ export function FloorPlanViewer() {
         <div className="text-center">
           <AlertCircle size={48} className="text-gray-400 mx-auto mb-4" />
           <p className="text-gray-600">Please select a floor to view the floor plan.</p>
+          {/* V89 (Section 139): never get stuck on the empty screen; picking a building jumps to its first floor. */}
+          <select aria-label="Building" defaultValue="" onChange={(event) => switchBuilding(event.target.value)}
+            className="mt-2 rounded border border-gray-300 bg-white px-3 py-1.5 text-sm">
+            <option value="" disabled>Select a building…</option>
+            {siteBuildings.map((building) => <option key={building.bl_id} value={building.bl_id}>{building.Name} ({building.bl_id})</option>)}
+          </select>
         </div>
       </div>
     );
