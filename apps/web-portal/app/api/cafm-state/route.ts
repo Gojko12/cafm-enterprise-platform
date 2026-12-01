@@ -246,6 +246,22 @@ const stateSchema = z.object({
     kind: z.enum(["serves", "feeds", "cools", "backsup"]), note: z.string().optional(),
     createdBy: z.string().min(1), createdAt: z.string().min(1),
   })).optional(),
+  // V83 (Section 133): CAD plan metadata (transform, alignment, history).
+  // The plan files themselves live in Supabase Storage bucket "cad-plans";
+  // only this small metadata rides the synced state blob.
+  cadPlans: z.array(z.object({
+    id: z.string().min(1), siteId: z.string().min(1), buildingId: z.string().min(1), levelName: z.string().min(1),
+    format: z.enum(["dxf", "pdf", "png", "jpg"]), fileName: z.string().min(1),
+    storagePath: z.string().min(1), publicUrl: z.string().min(1), sizeBytes: z.number().nonnegative(),
+    uploadedBy: z.string().min(1), uploadedAt: z.string().min(1),
+    transform: z.object({ offsetX: z.number(), offsetY: z.number(), scale: z.number().positive() }),
+    status: z.enum(["active", "superseded"]),
+  })).optional(),
+  cadPlanAuditLog: z.array(z.object({
+    id: z.string().min(1), planId: z.string().min(1), siteId: z.string().min(1),
+    action: z.string().min(1), fileName: z.string().min(1),
+    actor: z.string().min(1), at: z.string().min(1),
+  })).optional(),
 }).strict().transform((state, context) => {
   try { return migrateFeatureMatrix(migrateWorkRequestIdsTo10Digits(migrateWorkRequestTargetKeys(migratePmState(state)))); }
   catch (error) { context.addIssue({ code: "custom", message: error instanceof Error ? error.message : "Invalid blueprint family configuration." }); return z.NEVER; }

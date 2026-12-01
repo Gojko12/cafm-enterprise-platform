@@ -57,6 +57,30 @@ export interface EquipmentAssociation {
   createdBy: string;
   createdAt: string;
 }
+export interface CadPlan {
+  id: string;
+  siteId: string;
+  buildingId: string;
+  levelName: string;
+  format: "dxf" | "pdf" | "png" | "jpg";
+  fileName: string;
+  storagePath: string;
+  publicUrl: string;
+  sizeBytes: number;
+  uploadedBy: string;
+  uploadedAt: string;
+  transform: { offsetX: number; offsetY: number; scale: number };
+  status: "active" | "superseded";
+}
+export interface CadPlanAuditEntry {
+  id: string;
+  planId: string;
+  siteId: string;
+  action: string;
+  fileName: string;
+  actor: string;
+  at: string;
+}
 export interface DemoData {
   pmModelVersion?: 60;
   pmMigrationNotes?: string[];
@@ -116,5 +140,8 @@ export interface DemoData {
   bimElementLinks?: Record<string, BimElementLink>;
   // V76 (Section 126): equipment side-links (shared assets).
   equipmentAssociations?: EquipmentAssociation[];
+  // V83 (Section 133): CAD plan metadata only (plan FILES live in Supabase Storage).
+  cadPlans?: CadPlan[];
+  cadPlanAuditLog?: CadPlanAuditEntry[];
   mobileMutationIds: string[];
 }

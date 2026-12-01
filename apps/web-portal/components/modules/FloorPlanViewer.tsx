@@ -6,6 +6,8 @@ import { useApp } from "@/lib/hooks/useApp";
 import { useActiveUserPermissions, useCafmStore } from "@/lib/cafm-store";
 import type { BaseWorkRequest, Room } from "@cafm/shared-schema";
 import { CadUpload } from "@/components/modules/CadUpload";
+import { CadPlanManager } from "@/components/modules/plans/CadPlanManager";
+import { CadPlanLayer } from "@/components/modules/plans/CadPlanLayer";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
 import { resolveEquipmentLocation, type EquipmentLocationQuery } from "@/lib/equipment-locator";
 import { OpenRoomInBimButton } from "@/components/common/LocateInBim";
@@ -46,6 +48,13 @@ export function FloorPlanViewer() {
   const [fastJobLocation, setFastJobLocation] = useState<{ bl_id: string; levelName: string; roomCode: string } | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
 
+  // V83 (Section 133): CAD plan overlay (uploaded drawing under the rooms).
+  const [planVisible, setPlanVisible] = useState(true);
+  const [planOpacity, setPlanOpacity] = useState(0.9);
+  const [alignMode, setAlignMode] = useState(false);
+  const [draftTransform, setDraftTransform] = useState<{ offsetX: number; offsetY: number; scale: number } | null>(null);
+  const planDrag = useRef<{ startX: number; startY: number; baseX: number; baseY: number } | null>(null);
+
   useEffect(() => {
     if (!urlTarget?.room) return;
     const room = sampleData.rooms.find((entry) => entry.SiteId === activeSiteId && entry.bl_id === urlTarget.building && entry.RoomCode === urlTarget.room);
@@ -65,6 +74,14 @@ export function FloorPlanViewer() {
   const minY = points.length ? Math.min(...points.map((point) => point[1])) : 0;
   const width = points.length ? Math.max(...points.map((point) => point[0])) - minX : 500;
   const height = points.length ? Math.max(...points.map((point) => point[1])) - minY : 500;
+
+  // V83 (Section 133): the newest active plan for this floor, if any.
+  const activeCadPlan = selectedFloor
+    ? (sampleData.cadPlans ?? [])
+        .filter((plan) => plan.siteId === activeSiteId && plan.buildingId === selectedFloor.bl_id && plan.levelName === selectedFloor.LevelName && plan.status === "active")
+        .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))[0] ?? null
+    : null;
+  const effectivePlanTransform = alignMode && draftTransform ? draftTransform : activeCadPlan?.transform ?? { offsetX: 0, offsetY: 0, scale: 1 };
 
   // Live open WRs per room drive both the maintenance colors and the ⚡ FJ badges.
   const openWrsByRoom = useMemo(() => {
@@ -131,6 +148,23 @@ export function FloorPlanViewer() {
     setIsDragging(false);
   };
 
+  // V83 (Section 133): align tool drag. Deltas are screen pixels; converted
+  // to metres through the viewBox width and the current zoom level.
+  const handlePlanDragStart = (e: React.MouseEvent) => {
+    if (!draftTransform) return;
+    planDrag.current = { startX: e.clientX, startY: e.clientY, baseX: draftTransform.offsetX, baseY: draftTransform.offsetY };
+  };
+  const handlePlanDragMove = (e: React.MouseEvent) => {
+    const drag = planDrag.current;
+    if (!drag || !draftTransform) return;
+    const rect = svgRef.current?.getBoundingClientRect();
+    const metersPerPx = rect ? Math.max(width * 1.1, 1) / (rect.width * zoomLevel) : 0;
+    setDraftTransform({ ...draftTransform, offsetX: drag.baseX + (e.clientX - drag.startX) * metersPerPx, offsetY: drag.baseY + (e.clientY - drag.startY) * metersPerPx });
+  };
+  const handlePlanDragEnd = () => {
+    planDrag.current = null;
+  };
+
   if (locator && (!selectedFloor || !locatedRoom)) return <div role="alert" className="p-6 text-red-700">The requested equipment or its room polygon is unavailable at the active site.</div>;
   if (!selectedFloor) {
     return (
@@ -157,6 +191,17 @@ export function FloorPlanViewer() {
           </div>
           <div className="flex items-center gap-4">
             <CadUpload floor={selectedFloor} />
+            <CadPlanManager
+              floor={selectedFloor}
+              planVisible={planVisible}
+              setPlanVisible={setPlanVisible}
+              planOpacity={planOpacity}
+              setPlanOpacity={setPlanOpacity}
+              alignMode={alignMode}
+              setAlignMode={setAlignMode}
+              draftTransform={draftTransform}
+              setDraftTransform={setDraftTransform}
+            />
             {permissions?.canCreateFJ && (
               <button
                 type="button"
@@ -225,6 +270,18 @@ export function FloorPlanViewer() {
           </button>
         </div>
 
+        {/* V83: align tool capture layer (drag the plan) */}
+        {alignMode && activeCadPlan && activeCadPlan.format !== "pdf" && (
+          <div
+            className="absolute inset-0 z-10 cursor-move"
+            onMouseDown={handlePlanDragStart}
+            onMouseMove={handlePlanDragMove}
+            onMouseUp={handlePlanDragEnd}
+            onMouseLeave={handlePlanDragEnd}
+            title="Drag to move the plan; resize and save in the Plan panel"
+          />
+        )}
+
         {/* SVG Canvas */}
         <svg
           ref={svgRef}
@@ -256,6 +313,17 @@ export function FloorPlanViewer() {
               </pattern>
             </defs>
             <rect width="500" height="500" fill="url(#grid)" />
+
+            {/* V83: CAD plan drawing, under the rooms */}
+            {activeCadPlan && (
+              <CadPlanLayer
+                plan={activeCadPlan}
+                visible={planVisible}
+                opacity={planOpacity}
+                transform={effectivePlanTransform}
+                viewBox={{ minX, minY, width: Math.max(width, 1), height: Math.max(height, 1) }}
+              />
+            )}
 
             {/* Room Polygons */}
             {roomsInFloor.map((room) => {

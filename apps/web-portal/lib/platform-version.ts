@@ -317,4 +317,6 @@
 // moved into the details panel; the Add Assignment form is unchanged.
 // MASTER_SPEC Section 132.
 
-export const PLATFORM_VERSION = "V82";
+// V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
+// draw them under the room overlays, align tool, Supabase Storage bucket.
+export const PLATFORM_VERSION = "V83";
