@@ -1424,9 +1424,10 @@ id tail ("02-Z" -> "Z-101") before the merge, desks follow the same rename
 map, and every rename is listed in the import message. Re-importing the
 same floor keeps updating rooms by code as before.
 
-Decisions for the next versions (brainstorm 02-12): merging rooms keeps the
-surviving code and remaps equipment and ALL work requests (completed and
-open) into it; V92 plans the dual geometry source (bimPolygon + cadPolygon,
+Decisions for the next versions (brainstorm 02-12): merging rooms asks the
+admin for the resulting code and name (either merged room's code or a brand
+new one, e.g. C012; never assumed) and remaps equipment and ALL work requests
+(completed and open) into it; V92 plans the dual geometry source (bimPolygon + cadPolygon,
 drawing prefers CAD when the floor has an active plan, BIM otherwise);
 V93 plans the admin room-integrity view ("no plan geometry" / "No BIM" /
 "No CAD" / equipment with dangling room references) with the room
@@ -1434,9 +1435,27 @@ decommission wizard (equipment: delete / move / unassigned; BIM-sourced
 equipment is never deleted because Sync Missing would re-add it; open WRs:
 leave / move / cancel with reason; completed WRs stay on history; desks
 included; merge two rooms as an alternative to deletion; everything shown
-before confirmation; every action logged).
+before confirmation; every action logged). Sync lesson from the V91 cleanup:
+the browser keeps pending local edits and merges them over the server state,
+so a stale tab can resurrect a server-side cleanup on its next push; V92 also
+needs a safe "Reload from server (discard local drafts)" action, unlike Reset
+Demo Data which overwrites the server with seed data.
 
 Verification: sidebar V91 after deploy; 02-S_V1 Basement shows no plan
 underlay and the rooms remain in the list; uploading the 02-Z DXF to
 02-Z Test Building > Basement imports rooms with prefixed codes
 (Z-101 ...) and the save succeeds instead of failing with the masked 409.
+
+Post-deploy follow-up (Section 141, same day): both user tests passed (02-Z
+Test Building > Basement import of the basement DXF = 30 rooms with prefixed
+codes, drawing under them, clean save, no masked 409; 02-S_V1 basement shows
+no underlay with its 31 rooms intact). The first prefixed import produced
+"Z--101" style codes (double dash) because the drawing codes already start
+with a dash; resolveCode now drops the leading dashes before prefixing
+("Z-101"), and the 30 already imported 02-Z rooms were renamed server-side
+to the clean form (revisions 101 -> 103, backup
+cafm-state-backups/02-ESOC-before-v91-dash-fix.json; nothing referenced the
+old codes: 0 equipment, 0 desks, 0 work requests in 02-Z). A stale browser
+tab with pending local edits showed the removed 02-S_V1 plan after the
+cleanup and could have pushed it back on its next sync; clearing the
+cafm-demo* localStorage keys reloads the clean server state.

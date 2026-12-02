@@ -114,10 +114,13 @@ export function CadUpload({ floor }: { floor: Floor }) {
       const resolveCode = (code: string): string => {
         let finalCode = code;
         if (foreignCodes.has(finalCode)) {
-          let candidate = `${buildingPrefix}-${code}`;
+          // Codes from these drawings often start with a dash ("-101");
+          // drop it so the prefix does not double it up ("Z--101").
+          const body = code.replace(/^-+/, "") || code;
+          let candidate = `${buildingPrefix}-${body}`;
           let suffix = 2;
           while (foreignCodes.has(candidate) || usedInImport.has(candidate)) {
-            candidate = `${buildingPrefix}-${code}_${suffix}`;
+            candidate = `${buildingPrefix}-${body}_${suffix}`;
             suffix += 1;
           }
           finalCode = candidate;
