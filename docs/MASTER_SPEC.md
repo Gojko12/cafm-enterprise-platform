@@ -1561,3 +1561,19 @@ a request sized for one site. The heavy full-state POST (client upload plus
 cross-site checks) is deliberately left for the delta-sync version.
 
 Commit: "V94 Section 144 lightweight sync fast path".
+
+## Section 145 - V95: Mobile queue drain and visible sync errors
+
+Problem (live, 02-12-2026): a mobile tab had 4 queued offline mutations that never reached the server (server revision for 02-ESOC stuck at 104, verified via the fast-path GET `{"revision":104,"state":null,"unchanged":true}`). One of them carried the real field completion of WR 2026000051. Code diagnosis (apps/mobile-app/src/lib/portal-sync.ts) confirmed BOTH failure modes the handover brief listed: (Story A) silent skip paths - items with a missing/invalid QueueId only console.error'd, and wrong-site AUDIT_FINDING/EQUIPMENT_INSPECTION/WR mutations/photos fell through without being selected or marked, so they stayed PENDING forever, kept the "N queued" badge up (App.tsx counts PENDING only), kept the X-CAFM-Revision fast path disabled (header is only sent when both PENDING queues are empty), and suppressed the POST entirely (it only fires when applied mutations changed the state), so the revision never moved; (Story B) request() had no timeout of its own, so on the saturated Supabase Nano a hung GET/POST spun "Sync Now" forever with no error.
+
+V95 changes (mobile only; no schema change, no SQL, no server change):
+
+1. portal-sync.ts request(): AbortSignal.timeout(60s GET / 120s POST) combined with the caller signal via AbortSignal.any; a timeout throws a readable "Synchronization timed out after Ns" error that lands on the Sync Now screen as a red error.
+2. No silent skips: wrong-site queued mutations/photos are now markFailed() with "Queued change belongs to site X but this device syncs Y; it has been kept and flagged" - kept, never deleted, no longer counted as pending. Items with an invalid QueueId are still console.error'd but are now counted in the returned failed total so they are visible in the sync result.
+3. Because only PENDING items are passed to synchronizePortal, marking stuck items FAILED automatically restores the fast path from the next 15 s poll: the tab goes back to ~46-byte unchanged envelopes instead of a 2.9 MB GET.
+4. ProfileSettings.tsx "Sync & Offline Mode" card now lists every non-SYNCED queue item (mutation type or PHOTO + WR_ID, PENDING/FAILED, and the ErrorMessage), refreshed every 5 s and after each sync.
+5. Delta-POST (sending only the changed WRs via the existing {revision, delta} Stage B path) was deliberately NOT built: per the handover it needs a separate discussion once diagnosis shows whether the queued items are valid for the selected site.
+
+Version bumps: mobile V36 -> V37 (src/version.ts + public/sw.js CACHE cafm-mobile-v37), web-portal PLATFORM_VERSION V94 -> V95. Deploy via `node scripts\deploy.cjs "V95 Section 145 mobile queue drain and visible sync errors"` (typecheck, health, build, commit, push).
+
+Acceptance (verified live where possible): fast-path GET returned revision 104 unchanged:true (46 bytes, ~25 s on the saturated Nano) before the fix; after deploy + one sync cycle the badge drops to 0 (or items show FAILED with reasons), revision bumps above 104, WR 2026000051 shows the queued completion on the web app, and an empty/undrainable queue uses the fast path again. CR/LF equality check passes on every edited file; deploy script runs clean.

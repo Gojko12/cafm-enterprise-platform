@@ -1,7 +1,8 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { formatDateTimeDDMMYYYY, normalizeSiteId, PLATFORM_SITE_IDS, SITE_LABELS } from "@cafm/shared-schema";
 import type { SiteId } from "@cafm/shared-schema";
 import { clearEquipmentDetailCache, EQ_DETAIL_MAX_ITEMS, getEquipmentCacheCount } from "../lib/equipment-details";
+import { getDB } from "../lib/db";
 
 type ViewMode = "card" | "compact" | "calendar";
 
@@ -44,10 +45,27 @@ export function ProfileSettings(props: ProfileSettingsProps) {
   const [cached, setCached] = useState(getEquipmentCacheCount);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState("");
+  // V95 (Section 145): every non-SYNCED queue item is listed with its reason, so a
+  // stuck queue is never invisible.
+  const [queueIssues, setQueueIssues] = useState<Array<{ QueueId: string; label: string; status: string; error?: string }>>([]);
+  const loadQueueIssues = () => {
+    void getDB().then(async (db) => {
+      const [mutations, photos] = await Promise.all([db.getAll("syncQueue"), db.getAll("photoQueue")]);
+      setQueueIssues([...mutations, ...photos]
+        .filter((entry) => entry.SyncStatus !== "SYNCED")
+        .map((entry) => ({
+          QueueId: entry.QueueId,
+          label: "MutationType" in entry ? entry.MutationType : `PHOTO ${entry.WR_ID}`,
+          status: entry.SyncStatus,
+          error: entry.ErrorMessage,
+        })));
+    }).catch(() => { /* queue unreadable; the badge still shows the count */ });
+  };
+  useEffect(() => { loadQueueIssues(); const t = window.setInterval(loadQueueIssues, 5000); return () => window.clearInterval(t); }, []);
   const wide = typeof window !== "undefined" && window.innerWidth >= 768;
   const sync = () => {
     setSyncing(true); setSyncError("");
-    props.onSync().catch((error: unknown) => setSyncError(error instanceof Error ? error.message : "Synchronization failed.")).finally(() => setSyncing(false));
+    props.onSync().catch((error: unknown) => setSyncError(error instanceof Error ? error.message : "Synchronization failed.")).finally(() => { setSyncing(false); loadQueueIssues(); });
   };
   const modeButton = (mode: ViewMode, label: string, icon: string) => <button type="button" aria-pressed={props.viewMode === mode} onClick={() => props.onViewModeChange(mode)} className={`flex flex-1 items-center justify-center gap-2 rounded-lg py-2 text-sm font-medium ${props.viewMode === mode ? "bg-white text-blue-700 shadow-sm" : "text-slate-600"}`}><Icon d={icon} />{label}</button>;
   const forceReload = async () => {
@@ -107,6 +125,16 @@ export function ProfileSettings(props: ProfileSettingsProps) {
         <button type="button" disabled={syncing} onClick={sync} className="shrink-0 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">{syncing ? "Syncing…" : "↻ Sync Now"}</button>
       </div>
       {syncError && <p role="alert" className="mt-2 text-xs text-rose-700">{syncError}</p>}
+      {queueIssues.length > 0 && (
+        <ul className="mt-2 space-y-1" aria-label="Queued and failed sync items">
+          {queueIssues.map((item) => (
+            <li key={item.QueueId} className={`rounded border px-2 py-1 text-xs ${item.status === "FAILED" ? "border-rose-200 bg-rose-50 text-rose-800" : "border-amber-200 bg-amber-50 text-amber-900"}`}>
+              <span className="font-medium">{item.status === "FAILED" ? "Will not sync" : "Queued"}: {item.label}</span>
+              {item.error ? <span> — {item.error}</span> : null}
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3">
         <div><p className="text-sm text-slate-900" id="sim-offline-label">Simulate Offline Mode</p><p className="text-xs text-slate-500">Work on device only until switched off</p></div>
         <button type="button" role="switch" aria-checked={props.simulatedOffline} aria-labelledby="sim-offline-label" onClick={() => props.onToggleOffline(!props.simulatedOffline)} className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${props.simulatedOffline ? "bg-blue-600" : "bg-slate-300"}`}><span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${props.simulatedOffline ? "left-[22px]" : "left-0.5"}`} /></button>

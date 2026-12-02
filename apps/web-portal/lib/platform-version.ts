@@ -5,6 +5,11 @@
 // fetched as one small request per site instead of a single cross-site
 // payload, and the mobile app polls every 15 s instead of 5 s.
 // MASTER_SPEC Section 144.
+// V95 (Section 145) Mobile queue drain + visible sync errors: no silent skips in
+// portal-sync (wrong-site/malformed items are marked FAILED with a readable reason
+// and kept, never deleted), request() gets 60s GET / 120s POST timeouts, the Sync &
+// Offline screen lists every non-SYNCED item, and FAILED items no longer block the
+// X-CAFM-Revision fast path. Mobile build V37.
 // V60 = Data integrity health check (Section 110): the rename cascade now also
 // rewrites the PM targetKey snapshot on work requests (and the location-keyed
 // audit family: campaigns, findings, inspections, CIFM people, onboarding),
@@ -408,4 +413,4 @@
 
 // V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
 // draw them under the room overlays, align tool, Supabase Storage bucket.
-export const PLATFORM_VERSION = "V94";
+export const PLATFORM_VERSION = "V95";

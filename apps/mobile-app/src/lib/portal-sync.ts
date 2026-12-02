@@ -87,6 +87,11 @@ async function request(site: SiteId, person: string, method: "GET" | "POST", bod
     if (window.location.protocol === "https:" && base.protocol !== "https:") throw new Error("An HTTPS app requires an HTTPS API base URL.");
     endpoint = `${base.href.replace(/\/+$/, "")}/api/cafm-state`;
   }
+  // V95 (Section 145): a hung request on a slow backend must surface as a readable
+  // error, not an endless spinner - GET 60 s, POST 120 s, combined with caller signal.
+  const timeoutMs = method === "POST" ? 120000 : 60000;
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
   const options: RequestInit = {
     method,
     headers: {
@@ -98,7 +103,7 @@ async function request(site: SiteId, person: string, method: "GET" | "POST", bod
     },
     body: body ? JSON.stringify(body) : undefined,
     cache: "no-store",
-    signal,
+    signal: combinedSignal,
   };
   let response: Response;
   try {
@@ -108,7 +113,8 @@ async function request(site: SiteId, person: string, method: "GET" | "POST", bod
     }
     window.dispatchEvent(new CustomEvent("cafm-sync-connection", { detail: true }));
   } catch (error) {
-    if (!signal?.aborted) window.dispatchEvent(new CustomEvent("cafm-sync-connection", { detail: false }));
+    if (timeoutSignal.aborted) throw new Error(`Synchronization timed out after ${timeoutMs / 1000}s (${method}). Changes remain on this device; retry when the connection is faster.`);
+    if (!combinedSignal.aborted) window.dispatchEvent(new CustomEvent("cafm-sync-connection", { detail: false }));
     throw new Error(`Could not reach the CAFM sync API. Changes remain on this device. ${error instanceof Error ? error.message : ""}`);
   }
   const raw = await response.text();
@@ -255,6 +261,9 @@ async function synchronizePortalOnce(
   db: IDBPDatabase<MobileAppDB>, site: SiteId, person: string,
   queued: SyncQueueEntry[], photos: OfflinePhotoQueueEntry[], signal?: AbortSignal,
 ) {
+  // V95 (Section 145): only PENDING items reach this function, so once stuck items
+  // are marked FAILED the X-CAFM-Revision fast path resumes automatically and the
+  // tab stops downloading the full ~2.9 MB state every poll.
   let response = await request(site, person, "GET", undefined, signal, queued.length === 0 && photos.length === 0 ? knownRevisions.get(site) : undefined);
   if (response.unchanged) {
     return { synced: 0, failed: 0, pending: queued.length + photos.length, lastSyncTime: new Date().toISOString() };
@@ -299,9 +308,11 @@ async function synchronizePortalOnce(
   };
   const selected: SyncQueueEntry[] = [];
   const selectedPhotos: OfflinePhotoQueueEntry[] = [];
+  let undrainable = 0; // V95: malformed items are counted as failed in the result so they are never invisible
   for (const item of queued) {
     if (!item || typeof item.QueueId !== "string" || !item.QueueId) {
       console.error("Skipping malformed mobile sync item with no queue ID:", item);
+      undrainable++;
       continue;
     }
     if (!item.Payload || typeof item.Payload !== "object" || Array.isArray(item.Payload)) {
@@ -311,6 +322,7 @@ async function synchronizePortalOnce(
     if (item.MutationType === "AUDIT_FINDING" || item.MutationType === "EQUIPMENT_INSPECTION") {
       if (typeof item.Payload.siteId !== "string") markFailed(item, new Error("Queued mutation has no site ID."));
       else if (item.Payload.siteId === site) selected.push(item);
+      else markFailed(item, new Error(`Queued change belongs to site ${item.Payload.siteId} but this device syncs ${site}; it has been kept and flagged.`));
       continue;
     }
     const wrId = item.Payload.WR_ID;
@@ -318,6 +330,7 @@ async function synchronizePortalOnce(
     const itemSite = item.MutationType === "WR_UPDATE" ? item.Payload.SiteId : localById.get(wrId)?.SiteId;
     if (typeof itemSite !== "string") { markFailed(item, new Error("Cannot determine the site of queued mutation.")); continue; }
     if (itemSite === site) selected.push(item);
+    else markFailed(item, new Error(`Queued change belongs to site ${itemSite} but this device syncs ${site}; it has been kept and flagged.`));
   }
   for (const photo of photos) {
     if (!photo || typeof photo.QueueId !== "string" || !photo.QueueId) {
@@ -332,6 +345,7 @@ async function synchronizePortalOnce(
     const itemSite = localById.get(photo.WR_ID)?.SiteId;
     if (!itemSite) { markFailed(photo, new Error("Cannot determine the site of queued photo.")); continue; }
     if (itemSite === site) selectedPhotos.push(photo);
+    else markFailed(photo, new Error(`Queued photo belongs to site ${itemSite} but this device syncs ${site}; it has been kept and flagged.`));
   }
 
   const updates = selected.filter((entry) => entry.MutationType === "WR_UPDATE" || entry.MutationType === "WR_ASSIGNMENT")
@@ -556,6 +570,6 @@ async function synchronizePortalOnce(
   return {
     synced: selected.filter((item) => applied.has(item.QueueId)).length +
       selectedPhotos.filter((item) => applied.has(item.QueueId)).length,
-    failed: failedEntries.size, pending, lastSyncTime: syncedAt,
+    failed: failedEntries.size + undrainable, pending, lastSyncTime: syncedAt,
   };
 }
