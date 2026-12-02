@@ -1,4 +1,12 @@
 // Bump this on every platform release, in the same rhythm as apps/mobile-app/src/version.ts.
+// V97 (Section 147) Normalize the last JSON blob kinds into typed tables: 15 remaining
+// cafm_blocks_store kinds (5 record arrays, 3 scalar lists, 7 singleton objects) move
+// to dedicated tables with typed columns + indexes; cafm_blocks view grows to 51 parts;
+// cafm_save_state diff-saves 50 kinds; API payloads byte-identical; the 4 scalar counters
+// stay as store rows. SQL-only: scripts/supabase-v97-normalize-store-kinds.sql, rehearsed
+// offline on local PostgreSQL 18.7 (17/17 checks), pasted by Gregor AFTER this deploy.
+// MASTER_SPEC Section 147. Mobile unchanged (stays V38).
+
 // V96 (Section 146) Queue classification before server contact + sync backoff: the mobile
 // sync classifies queued items from local IndexedDB only and persists FAILED marks before
 // the first server request (new lib/sync-queue-classify.ts), the X-CAFM-Revision fast path
@@ -420,4 +428,4 @@
 
 // V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
 // draw them under the room overlays, align tool, Supabase Storage bucket.
-export const PLATFORM_VERSION = "V96";
+export const PLATFORM_VERSION = "V97";
