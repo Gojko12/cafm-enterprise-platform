@@ -32,6 +32,10 @@ const PENDING_KEY = "cafm-demo-pending-v1";
 // v2 baselines keep only `{ revision }` metadata; v1 baselines duplicated the whole state
 // snapshot per site and pushed multi-site setups over Chrome's 5 MB localStorage quota.
 const BASE_KEY = "cafm-demo-base-v2";
+// V93 (Section 143): guard rail for the destructive reset (seed data overwrites
+// the server state). Not real security - the app has no auth - but it stops
+// accidental clicks, and the reset button is no longer visible in the UI.
+const RESET_PASSWORD = "geslo123";
 function normalizeServerState(state: DemoData, site: SiteId): DemoData {
   const remoteData = { ...seedData(), suppressedPmOccurrences: [], auditCampaigns: [], auditFindings: [], auditInspections: [], auditTemplates: [], auditAssurance: { checkpointTemplates: [ahuTemplate], equipmentInspections: [] }, ...state,
     roleDefinitions: "roleDefinitions" in state ? state.roleDefinitions : undefined,
@@ -70,6 +74,7 @@ interface Store {
   data: DemoData;
   setData: React.Dispatch<React.SetStateAction<DemoData>>;
   reset: () => void;
+  reloadFromServer: () => void;
   commitSnapshot: (expected: DemoData, next: DemoData, options?: { optimistic?: boolean; forceReset?: boolean; governanceProof?: GovernanceProof }) => Promise<void>;
   alertsMuted: boolean;
   setAlertsMuted: (muted: boolean) => void;
@@ -565,6 +570,10 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
   };
 
   const reset = () => {
+    // V93 (Section 143): the reset replaces the SERVER state with demo seed
+    // data, so it is hidden from the UI and any caller must know the password.
+    const secret = window.prompt("Reset password required to replace the site data with demo seed data:");
+    if (secret !== RESET_PASSWORD) return;
     if (!window.confirm(`Replace saved demo data for ${site} with the Section 62 Visit #1 and 10-Year cycle seed? This cannot be undone.`)) return;
     const previous = current.current;
     const next = { ...scopeData(seedData(), site), mobileMutationIds: previous.mobileMutationIds };
@@ -574,6 +583,17 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
       console.error("Could not reset demo data", { site, error, details: error instanceof StateRequestError ? error.details : undefined });
       setSyncError(`Reset failed: ${message}${context}`);
     });
+  };
+
+  // V93 (Section 143): safe replacement for the removed Reset Demo Data
+  // button. Discards the local pending edits and cache for this site and
+  // reloads the page, which re-hydrates straight from the saved server state.
+  const reloadFromServer = () => {
+    if (!window.confirm(`Discard this browser's unsaved drafts and reload the saved state from the server? Unsaved changes in this tab will be lost.`)) return;
+    try {
+      [storageKey, baseKey, pendingKey].forEach((key) => window.localStorage.removeItem(key));
+    } catch { /* storage unavailable: the reload still re-hydrates from the server */ }
+    window.location.reload();
   };
 
   const setUserData: React.Dispatch<React.SetStateAction<DemoData>> = (update) => {
@@ -611,7 +631,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
     });
     schedulePush.current();
   };
-  return <StoreContext.Provider value={{ data, setData: setUserData, reset, commitSnapshot, alertsMuted, setAlertsMuted }}>
+  return <StoreContext.Provider value={{ data, setData: setUserData, reset, reloadFromServer, commitSnapshot, alertsMuted, setAlertsMuted }}>
     {!alertsMuted && <>
       {stuckChange && <StuckChangeAlert message={stuckChange} onDiscard={discardStuckChanges} />}
       {!!data.pmMigrationNotes?.length && <details className="bg-amber-50 p-2 text-sm text-amber-900"><summary>PM assignment migration notes ({data.pmMigrationNotes.length})</summary>{data.pmMigrationNotes.map((note) => <p key={note}>{note}</p>)}</details>}

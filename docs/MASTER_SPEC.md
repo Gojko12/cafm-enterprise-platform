@@ -1487,3 +1487,32 @@ Verification: sidebar V92 after deploy; on Floor Plans > 02-Z Test
 Building > Basement large rooms show their code inside the outline, small
 rooms show no label until hovered, and hovering any room shows the
 tooltip with code and name; same in the Locations floor plan preview.
+
+
+## Section 143 (V93) Safe reload replaces the dangerous reset
+
+Trigger: real incidents 02-12. (1) A stale browser tab with pending local
+edits showed a server cleanup as undone and could have pushed it back; the
+only built-in escape was clearing localStorage from DevTools. (2) A browser
+copy ballooned past the 32 MB state-save limit (HTTP 413) while the server
+state stayed healthy at 2.9 MB, so the tab could no longer sync at all.
+(3) User request: hide the Reset Demo Data button and require a password to
+run a reset.
+
+What shipped: the Reset Demo Data button is gone from the header; the reset
+function stays in the store but first demands a password (RESET_PASSWORD in
+cafm-store.tsx) and still asks its confirmation before overwriting the
+SERVER state with seed data. In its place a "Reload from server" button
+discards this browser site cache and pending drafts after a confirm, then
+reloads the page, which re-hydrates straight from the saved server state.
+This is the supported escape hatch for stale, stuck or bloated tabs.
+
+Known follow-up for the next version: find what ballooned the browser copy
+past 32 MB (the targetKey writer bug from the 97 MB incident is still the
+prime suspect and still unfixed); dual geometry source and the admin Room
+Registry view follow after that.
+
+Verification: sidebar V93 after deploy; the header shows "Reload from
+server" and no Reset Demo Data button; clicking it on a healthy tab reloads
+the same clean state; the password-gated reset cannot be reached from the
+UI any more.

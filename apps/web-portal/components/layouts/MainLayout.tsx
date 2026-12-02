@@ -185,8 +185,8 @@ export function TopBar() {
   }, []);
   const { setSelectedBuilding, setSelectedFloor, setSelectedRoom } = useApp();
   const { activeSiteId, setActiveSiteId, activePerson, setActivePerson } = useSiteContext();
-  const { data: storeData, reset } = useCafmStore();
-  const { governance, profile } = useActiveUserPermissions();
+  const { data: storeData, reloadFromServer } = useCafmStore();
+  const { profile } = useActiveUserPermissions();
   const getSiteName = (siteId: SiteId): string => SITE_LABELS[siteId];
   // Strict 2-SuperAdmin multi-site rule: everyone else is locked to their single assigned site.
   const multiSite = !profile || !!profile.isSuperAdmin;
@@ -234,7 +234,10 @@ export function TopBar() {
           </select>
           {!multiSite && <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-medium text-slate-600" title="Only Mark Meyer and Gregor Kovac (SuperAdmins) may view all five ESA sites.">Single-site access · SuperAdmin required for multi-site</span>}
         </div>
-        <button disabled={!governance("canResetOrExportSiteData")} onClick={() => { if (governance("canResetOrExportSiteData")) reset(); }} className="px-3 py-2 border rounded text-sm disabled:opacity-40">Reset Demo Data</button>
+        {/* V93 (Section 143): the destructive Reset Demo Data button is gone
+            from the UI (the password-gated reset stays in the store); the safe
+            Reload from server takes its place. */}
+        <button onClick={reloadFromServer} className="px-3 py-2 border rounded text-sm" title="Discard this browser's unsaved drafts and reload the saved state from the server.">Reload from server</button>
         {/* Global search across the whole platform (press "/" to focus) */}
         <GlobalSearch />
       </div>

@@ -344,6 +344,14 @@
 // component locations/FloorPlanPreview.tsx reuses CadPlanLayer.
 // MASTER_SPEC Section 138.
 
+// V93 (Section 143) Safe reload instead of dangerous reset: the Reset Demo
+// Data button is gone from the header (its store function is now gated behind
+// a password prompt) and a "Reload from server" button takes its place,
+// discarding the browser's pending drafts and re-hydrating from the saved
+// server state. Born from the real incident where a stale tab resurrected a
+// server cleanup and a bloated browser copy could not sync (32 MB limit).
+// MASTER_SPEC Section 143.
+
 // V92 (Section 142) Labels fit their rooms: floor plan room labels are
 // sized to stay inside the room's own outline, and a label that cannot fit
 // at a readable size appears only while the room is hovered (every room
@@ -394,4 +402,4 @@
 
 // V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
 // draw them under the room overlays, align tool, Supabase Storage bucket.
-export const PLATFORM_VERSION = "V92";
+export const PLATFORM_VERSION = "V93";
