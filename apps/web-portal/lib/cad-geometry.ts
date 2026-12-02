@@ -108,3 +108,23 @@ export function groupLoops(loops: Point[][]): { outer: Point[]; holes: Point[][]
   });
   return groups;
 }
+
+/**
+ * V92 (Section 142): room labels must fit inside the room they name.
+ * Returns the largest font size at which the label stays inside the room's
+ * own outline (approximated by its bounding box); if that size would be
+ * unreadably small, `fits` is false and the caller shows the label only
+ * while the room is hovered, at the base size where a little overflow is
+ * acceptable for a temporary label.
+ */
+export function fitRoomLabelFontSize(label: string, roomWidth: number, roomHeight: number, baseFontSize: number, lines = 1): { fontSize: number; fits: boolean } {
+  const charAdvance = 0.62; // approximate advance of a digit/cap glyph, in em
+  const margin = 0.85; // keep the label inside the outline
+  const fit = Math.min(
+    baseFontSize,
+    (roomWidth * margin) / (charAdvance * Math.max(label.length, 1)),
+    (roomHeight * margin) / (lines * 1.25),
+  );
+  const fits = fit >= baseFontSize * 0.45;
+  return { fontSize: fits ? fit : baseFontSize, fits };
+}

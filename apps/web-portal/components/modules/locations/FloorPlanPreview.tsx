@@ -8,6 +8,7 @@
 import React from "react";
 import type { Room } from "@cafm/shared-schema";
 import type { DemoData } from "@/lib/cafm-data";
+import { fitRoomLabelFontSize } from "@/lib/cad-geometry";
 import { CadPlanLayer } from "@/components/modules/plans/CadPlanLayer";
 
 export function FloorPlanPreview({
@@ -35,7 +36,6 @@ export function FloorPlanPreview({
   const maxY = Math.max(...points.map((point) => point[1]));
   const width = Math.max(maxX - minX, 1);
   const height = Math.max(maxY - minY, 1);
-  const fontSize = Math.max(width, height) * 0.03;
   return (
     <svg
       className="w-full rounded-lg border border-slate-200 bg-slate-50"
@@ -56,15 +56,24 @@ export function FloorPlanPreview({
         const ring = room.Polygon?.coordinates[0] ?? [];
         if (ring.length < 3) return null;
         const d = ring.map((point, index) => `${index === 0 ? "M" : "L"} ${point[0]} ${point[1]}`).join(" ") + " Z";
-        const labelX = (Math.min(...ring.map((point) => point[0])) + Math.max(...ring.map((point) => point[0]))) / 2;
-        const labelY = (Math.min(...ring.map((point) => point[1])) + Math.max(...ring.map((point) => point[1]))) / 2;
+        const ringXs = ring.map((point) => point[0]);
+        const ringYs = ring.map((point) => point[1]);
+        const labelX = (Math.min(...ringXs) + Math.max(...ringXs)) / 2;
+        const labelY = (Math.min(...ringYs) + Math.max(...ringYs)) / 2;
+        // V92 (Section 142): the label must fit inside the room it names;
+        // if it cannot stay readable there it appears only while hovering.
+        const { fontSize, fits: labelFits } = fitRoomLabelFontSize(room.RoomCode,
+          Math.max(...ringXs) - Math.min(...ringXs), Math.max(...ringYs) - Math.min(...ringYs),
+          Math.max(width, height) * 0.03);
         const highlighted = room.RoomCode === highlightRoomCode;
         return (
           <g
             key={room.RoomCode}
+            className="group"
             onClick={onSelectRoom ? () => onSelectRoom(room) : undefined}
             style={onSelectRoom ? { cursor: "pointer" } : undefined}
           >
+            <title>{`${room.RoomCode} - ${room.Name}`}</title>
             <path
               d={d}
               fillRule="evenodd"
@@ -82,6 +91,7 @@ export function FloorPlanPreview({
               textAnchor="middle"
               dominantBaseline="middle"
               pointerEvents="none"
+              className={labelFits ? "" : "opacity-0 group-hover:opacity-100 transition-opacity"}
             >
               {room.RoomCode}
             </text>

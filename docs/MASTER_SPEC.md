@@ -1459,3 +1459,31 @@ old codes: 0 equipment, 0 desks, 0 work requests in 02-Z). A stale browser
 tab with pending local edits showed the removed 02-S_V1 plan after the
 cleanup and could have pushed it back on its next sync; clearing the
 cafm-demo* localStorage keys reloads the clean server state.
+
+
+## Section 142 (V92) Room labels fit their rooms
+
+Trigger: user request 02-12 - a room label must fit into the size of the
+room it names; if it cannot fit, it should only be visible on hover. Until
+now the label font was fixed at 2.5% of the viewport on the Floor Plans
+page (3 0n the Locations preview), so long labels overlapped small rooms.
+
+What shipped: shared fitRoomLabelFontSize helper in lib/cad-geometry.ts
+(approximate 0.62 em glyph advance, 15% margin inside the room bounding
+box, one or two label lines). A label that fits at the computed size is
+always drawn at that size; a label that would fall below 45% of the base
+font (unreadably small) is hidden with opacity-0 and shown by Tailwind
+group-hover while the room is hovered, drawn at the base size. Every room
+polygon also carries a native <title> tooltip "code - name", so the code
+and the full room name are always available on hover even when the label
+is hidden. Applied in FloorPlanViewer (code label + open Fast Job badge)
+and FloorPlanPreview (Locations details panels).
+
+Roadmap note: the planned dual geometry source (bimPolygon + cadPolygon,
+"Reload from server" action) moves to the next version and the admin Room
+Registry integrity view to the one after it.
+
+Verification: sidebar V92 after deploy; on Floor Plans > 02-Z Test
+Building > Basement large rooms show their code inside the outline, small
+rooms show no label until hovered, and hovering any room shows the
+tooltip with code and name; same in the Locations floor plan preview.

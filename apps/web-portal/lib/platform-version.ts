@@ -344,6 +344,15 @@
 // component locations/FloorPlanPreview.tsx reuses CadPlanLayer.
 // MASTER_SPEC Section 138.
 
+// V92 (Section 142) Labels fit their rooms: floor plan room labels are
+// sized to stay inside the room's own outline, and a label that cannot fit
+// at a readable size appears only while the room is hovered (every room
+// also carries a native tooltip with its code and name). Shared fitting
+// helper in lib/cad-geometry.ts; applied to Floor Plans and the Locations
+// floor plan preview. Roadmap note: the planned dual geometry source moves
+// to the next version, the admin Room Registry view after that.
+// MASTER_SPEC Section 142.
+
 // V91 (Section 141) Collision-safe CAD import: room codes must be unique
 // across the whole site (database primary key is site + room code), so an
 // imported code already used by a room in another building (or another
@@ -385,4 +394,4 @@
 
 // V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
 // draw them under the room overlays, align tool, Supabase Storage bucket.
-export const PLATFORM_VERSION = "V91";
+export const PLATFORM_VERSION = "V92";

@@ -13,6 +13,7 @@ import { resolveEquipmentLocation, type EquipmentLocationQuery } from "@/lib/equ
 import { OpenRoomInBimButton } from "@/components/common/LocateInBim";
 import { FastJobModal } from "@/components/modules/FastJobModal";
 import { buildFastJobWR, type FastJobData } from "@/lib/fj-factory";
+import { fitRoomLabelFontSize } from "@/lib/cad-geometry";
 
 export function FloorPlanViewer() {
   const { selectedFloor: selectedFloorFromApp, setSelectedBuilding, setSelectedFloor } = useApp();
@@ -378,9 +379,16 @@ export function FloorPlanViewer() {
                 ring.map((point, index) => `${index === 0 ? "M" : "L"} ${point[0]} ${point[1]}`).join(" ") + " Z",
               ).join(" ");
               const ring = room.Polygon.coordinates[0];
-              const labelX = (Math.min(...ring.map((point) => point[0])) + Math.max(...ring.map((point) => point[0]))) / 2;
-              const labelY = (Math.min(...ring.map((point) => point[1])) + Math.max(...ring.map((point) => point[1]))) / 2;
-              const fontSize = Math.max(width, height) * 0.025;
+              const ringXs = ring.map((point) => point[0]);
+              const ringYs = ring.map((point) => point[1]);
+              const labelX = (Math.min(...ringXs) + Math.max(...ringXs)) / 2;
+              const labelY = (Math.min(...ringYs) + Math.max(...ringYs)) / 2;
+              // V92 (Section 142): the label must fit inside the room it names;
+              // if it cannot stay readable there it appears only while hovering.
+              const { fontSize, fits: labelFits } = fitRoomLabelFontSize(room.RoomCode,
+                Math.max(...ringXs) - Math.min(...ringXs), Math.max(...ringYs) - Math.min(...ringYs),
+                Math.max(width, height) * 0.025, openFjCount > 0 ? 2 : 1);
+              const labelClass = labelFits ? "" : "opacity-0 group-hover:opacity-100 transition-opacity";
 
               return (
                 <g
@@ -389,6 +397,7 @@ export function FloorPlanViewer() {
                   onClick={() => (pinFjMode ? openFastJobInRoom(room) : setSelectedRoomForInspection(room))}
                   style={{ cursor: pinFjMode ? "crosshair" : "pointer" }}
                 >
+                  <title>{`${room.RoomCode} - ${room.Name}`}</title>
                   <path
                     d={coords}
                     fillRule="evenodd"
@@ -407,6 +416,7 @@ export function FloorPlanViewer() {
                     textAnchor="middle"
                     dominantBaseline="middle"
                     pointerEvents="none"
+                    className={labelClass}
                   >
                     {room.RoomCode}
                   </text>
@@ -420,6 +430,7 @@ export function FloorPlanViewer() {
                       textAnchor="middle"
                       dominantBaseline="middle"
                       pointerEvents="none"
+                      className={labelClass}
                       aria-label={`${openFjCount} open Fast Job${openFjCount === 1 ? "" : "s"} in ${room.RoomCode}`}
                     >
                       ⚡{openFjCount} FJ
