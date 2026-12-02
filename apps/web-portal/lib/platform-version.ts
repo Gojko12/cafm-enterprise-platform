@@ -344,6 +344,15 @@
 // component locations/FloorPlanPreview.tsx reuses CadPlanLayer.
 // MASTER_SPEC Section 138.
 
+// V91 (Section 141) Collision-safe CAD import: room codes must be unique
+// across the whole site (database primary key is site + room code), so an
+// imported code already used by a room in another building (or another
+// floor of the same building) is prefixed with the building id tail
+// ("02-Z" -> "Z-101") before the merge and every rename is reported in
+// the import message. Companion state cleanup: the wrong basement plan
+// was removed from 02-S_V1 and its CAD geometry stripped from those rooms.
+// MASTER_SPEC Section 141.
+
 // V90 (Section 140) One upload, both jobs: uploading a DXF through
 // "Upload DXF" now also stores the drawing as the floor plan (rooms and
 // underlay from a single file), the plan layer no longer flickers when
@@ -376,4 +385,4 @@
 
 // V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
 // draw them under the room overlays, align tool, Supabase Storage bucket.
-export const PLATFORM_VERSION = "V90";
+export const PLATFORM_VERSION = "V91";

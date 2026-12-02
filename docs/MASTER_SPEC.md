@@ -1398,3 +1398,45 @@ Include a toggle in the `Actions` header:
 - Layer stability (components/modules/plans/CadPlanLayer.tsx, 93 -> 100): the effect now depends only on the plan identity scalars (id/publicUrl/format), keeps the previous render while the parse cache answers, and hides the drawing only when the rendered plan id differs from the active plan id or the fetch failed.
 - Remove plan button (components/modules/plans/CadPlanManager.tsx, 306 -> 332): Remove plan next to Replace plan deletes the active plan record from cadPlans and appends a cadPlanAuditLog removed entry (one atomic save). The stored file stays in the bucket (unreferenced, harmless); rooms are never touched. The server zod schema only allows status active|superseded, so deleting the record is the honest representation; this replaces the manual state-API cleanup used on 02-12.
 - Verification: npm run typecheck (apps\web-portal only), node scripts/check-code-health.cjs (CadUpload 178, CadPlanLayer 100, CadPlanManager 332, all under caps), node scripts/build-cloud.cjs; commit "V90 Section 140 single upload and plan panel fixes"; push, deploy, sidebar shows V90; Floor Plans > 02-S_V1 > Basement: one Upload DXF with the basement file imports the rooms AND shows the Plan button with the file name and the drawing under the rooms with no flicker during idle polling; Plan panel > Remove plan removes the drawing, keeps the rooms, and leaves an honest audit trail.
+
+
+## Section 141 (V91) Wrong plan cleanup and collision-safe CAD import
+
+Trigger: the "02-Z - Floor Plan - Basement" DXF belongs to the 02-Z Test
+Building (the 02-S_V1 basement is covered by the BIM model), but it had been
+attached to 02-S_V1/Basement, so the drawing and the room outlines on that
+floor were from the wrong building.
+
+State cleanup (server revisions 97 -> 100, backup
+cafm-state-backups/02-ESOC-before-v91-cleanup.json, preflight + force-reset
+pattern from rescue-state.cjs): the active plan was removed from
+02-S_V1/Basement (audit log action "removed", the bucket file stays), and
+Polygon / PolygonSource / NetAreaM2 were stripped from the 30 basement rooms
+that the wrong import had written. The 31 basement rooms themselves stay:
+equipment references their codes. BIM coverage of that floor is unchanged.
+
+Collision-safe CAD import (CadUpload.tsx): room codes must be unique across
+the whole site (the database primary key is site + room code), so a code
+already used by a room in another building, or on another floor of the same
+building, would silently block the whole save behind the masked 409
+"State changed during save". Such codes are now prefixed with the building
+id tail ("02-Z" -> "Z-101") before the merge, desks follow the same rename
+map, and every rename is listed in the import message. Re-importing the
+same floor keeps updating rooms by code as before.
+
+Decisions for the next versions (brainstorm 02-12): merging rooms keeps the
+surviving code and remaps equipment and ALL work requests (completed and
+open) into it; V92 plans the dual geometry source (bimPolygon + cadPolygon,
+drawing prefers CAD when the floor has an active plan, BIM otherwise);
+V93 plans the admin room-integrity view ("no plan geometry" / "No BIM" /
+"No CAD" / equipment with dangling room references) with the room
+decommission wizard (equipment: delete / move / unassigned; BIM-sourced
+equipment is never deleted because Sync Missing would re-add it; open WRs:
+leave / move / cancel with reason; completed WRs stay on history; desks
+included; merge two rooms as an alternative to deletion; everything shown
+before confirmation; every action logged).
+
+Verification: sidebar V91 after deploy; 02-S_V1 Basement shows no plan
+underlay and the rooms remain in the list; uploading the 02-Z DXF to
+02-Z Test Building > Basement imports rooms with prefixed codes
+(Z-101 ...) and the save succeeds instead of failing with the masked 409.

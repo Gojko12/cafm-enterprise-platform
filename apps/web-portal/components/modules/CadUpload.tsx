@@ -30,7 +30,7 @@ const resultSchema = z.object({
 });
 
 export function CadUpload({ floor }: { floor: Floor }) {
-  const { setData } = useCafmStore();
+  const { data, setData } = useCafmStore();
   const { activeSiteId, activePerson } = useSiteContext();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -95,16 +95,50 @@ export function CadUpload({ floor }: { floor: Floor }) {
           planNote = " Rooms were imported, but the drawing could not be saved as the plan (network error).";
         }
       }
+      // V91 (Section 141): room codes must stay unique across the whole site
+      // (the database primary key is site + room code), so an imported code
+      // that already belongs to a room in another building, or on another
+      // floor of the same building, would silently block the whole save
+      // behind the masked 409 "State changed during save". Every conflicting
+      // code is prefixed with the building id tail ("02-Z" -> "Z-101")
+      // before the merge and the rename is reported back to the user.
+      const foreignCodes = new Set(
+        data.rooms
+          .filter((room) => room.SiteId === floor.SiteId &&
+            !(room.bl_id === floor.bl_id && room.LevelName === floor.LevelName))
+          .map((room) => room.RoomCode),
+      );
+      const buildingPrefix = (floor.bl_id.split("-").pop() ?? floor.bl_id).toUpperCase();
+      const usedInImport = new Set<string>();
+      const renamedCodes: string[] = [];
+      const resolveCode = (code: string): string => {
+        let finalCode = code;
+        if (foreignCodes.has(finalCode)) {
+          let candidate = `${buildingPrefix}-${code}`;
+          let suffix = 2;
+          while (foreignCodes.has(candidate) || usedInImport.has(candidate)) {
+            candidate = `${buildingPrefix}-${code}_${suffix}`;
+            suffix += 1;
+          }
+          finalCode = candidate;
+          renamedCodes.push(`${code} -> ${finalCode}`);
+        }
+        usedInImport.add(finalCode);
+        return finalCode;
+      };
+      const codeMap = new Map<string, string>();
+      for (const extracted of parsed.rooms) codeMap.set(extracted.RoomCode, resolveCode(extracted.RoomCode));
       setData((current) => {
         const rooms = [...current.rooms];
         for (const extracted of parsed.rooms) {
+          const roomCode = codeMap.get(extracted.RoomCode) ?? extracted.RoomCode;
           const index = rooms.findIndex((room) => room.SiteId === floor.SiteId && room.bl_id === floor.bl_id &&
-            room.LevelName === floor.LevelName && room.RoomCode === extracted.RoomCode);
+            room.LevelName === floor.LevelName && room.RoomCode === roomCode);
           if (index >= 0) {
             rooms[index] = { ...rooms[index], NetAreaM2: extracted.NetAreaM2, Polygon: extracted.Polygon, PolygonSource: file ? "CAD" : "CAD Sample" };
           } else {
             rooms.push({
-              ...extracted, SiteId: floor.SiteId, bl_id: floor.bl_id, LevelName: floor.LevelName, PolygonSource: file ? "CAD" : "CAD Sample",
+              ...extracted, RoomCode: roomCode, SiteId: floor.SiteId, bl_id: floor.bl_id, LevelName: floor.LevelName, PolygonSource: file ? "CAD" : "CAD Sample",
               IsActive: true, IsDeskReservable: false,
             });
           }
@@ -117,7 +151,7 @@ export function CadUpload({ floor }: { floor: Floor }) {
           SiteId: floor.SiteId,
           bl_id: floor.bl_id,
           LevelName: floor.LevelName,
-          RoomCode: desk.room_code,
+          RoomCode: codeMap.get(desk.room_code) ?? desk.room_code,
           centerX: desk.center_x,
           centerY: desk.center_y,
           widthM: desk.width_m,
@@ -146,7 +180,10 @@ export function CadUpload({ floor }: { floor: Floor }) {
         };
       });
       const summary = `Imported ${parsed.rooms.length} rooms; ${parsed.desks.length} desks extracted.`;
-      setMessage(parsed.notes?.length ? `${summary}${planNote} ${parsed.notes.join(" ")}` : `${summary}${planNote}`);
+      const renameNote = renamedCodes.length
+        ? ` Codes already used by rooms elsewhere were prefixed for this building: ${renamedCodes.join(", ")}.`
+        : "";
+      setMessage(parsed.notes?.length ? `${summary}${planNote}${renameNote} ${parsed.notes.join(" ")}` : `${summary}${planNote}${renameNote}`);
     } catch (error) {
       console.error("CAD upload failed", error);
       setMessage(error instanceof Error ? error.message : "CAD upload failed.");
