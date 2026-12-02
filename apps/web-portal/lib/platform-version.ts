@@ -1,4 +1,11 @@
 // Bump this on every platform release, in the same rhythm as apps/mobile-app/src/version.ts.
+// V96 (Section 146) Queue classification before server contact + sync backoff: the mobile
+// sync classifies queued items from local IndexedDB only and persists FAILED marks before
+// the first server request (new lib/sync-queue-classify.ts), the X-CAFM-Revision fast path
+// is sent whenever nothing drainable remains, and background polling drops to 60 s after
+// a failed sync so a stuck tab stops hammering a struggling backend with full-state reads.
+// MASTER_SPEC Section 146. Mobile build V38.
+
 // V94 (Section 144) Lightweight sync: a client that offers its current revision
 // via the X-CAFM-Revision header now gets a tiny "unchanged" envelope without
 // the server reading the multi-megabyte state blocks at all; a full read is
@@ -413,4 +420,4 @@
 
 // V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
 // draw them under the room overlays, align tool, Supabase Storage bucket.
-export const PLATFORM_VERSION = "V95";
+export const PLATFORM_VERSION = "V96";

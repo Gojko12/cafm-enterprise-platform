@@ -144,6 +144,7 @@ export default function App() {
   const [settingsError, setSettingsError] = useState("");
   const resumedSync = useRef(false);
   const lastBackgroundError = useRef("");
+  const syncFailures = useRef(0); // V96 (Section 146): consecutive background sync failures -> slower polling
   const [myWRs, setMyWRs] = useState<BaseWorkRequest[]>([]);
   const [unassignedWRs, setUnassignedWRs] = useState<BaseWorkRequest[]>([]);
   const [siteWRs, setSiteWRs] = useState<BaseWorkRequest[]>([]);
@@ -320,11 +321,18 @@ export default function App() {
     if (isSimulatedOffline) return;
     const sync = () => {
       if (checklistSyncTimer.current !== null || savingWR.current) return;
-      void engine.syncNow().then((status) => { lastBackgroundError.current = ""; window.dispatchEvent(new Event("cafm-sync-success")); if (status.synced || resumedSync.current) { setSyncNotice(`Synchronization complete. ${status.synced} changes sent; ${status.pending} remain queued.`); resumedSync.current = false; } return refreshData(); }).catch((error: unknown) => { const message = error instanceof Error ? error.message : "Background sync failed."; if (message.includes("already in progress") || message.includes("aborted")) return; console.error("Background sync failed:", error); if (lastBackgroundError.current !== message) { lastBackgroundError.current = message; notify(message); } });
+      void engine.syncNow().then((status) => { lastBackgroundError.current = ""; syncFailures.current = 0; window.dispatchEvent(new Event("cafm-sync-success")); if (status.synced || resumedSync.current) { setSyncNotice(`Synchronization complete. ${status.synced} changes sent; ${status.pending} remain queued.`); resumedSync.current = false; } return refreshData(); }).catch((error: unknown) => { const message = error instanceof Error ? error.message : "Background sync failed."; if (message.includes("already in progress") || message.includes("aborted")) return; syncFailures.current += 1; console.error("Background sync failed:", error); if (lastBackgroundError.current !== message) { lastBackgroundError.current = message; notify(message); } });
     };
     sync();
-    const interval = window.setInterval(sync, 15000);
-    return () => window.clearInterval(interval);
+    // V96 (Section 146): after a failed sync poll every 60 s instead of 15 s, so a
+    // tab with an undrainable queue does not hammer a struggling backend with
+    // full-state reads while it recovers.
+    let timer: number | null = null;
+    const schedule = () => {
+      timer = window.setTimeout(() => { sync(); schedule(); }, syncFailures.current > 0 ? 60000 : 15000);
+    };
+    schedule();
+    return () => { if (timer !== null) window.clearTimeout(timer); };
   }, [engine, activeSiteId, currentTechnicianId, isSimulatedOffline, refreshData]);
 
   const handleSyncNow = async (workRequestId?: string) => {

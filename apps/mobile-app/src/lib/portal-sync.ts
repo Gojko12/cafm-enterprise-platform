@@ -10,6 +10,7 @@ import type {
 } from "@cafm/shared-schema";
 import type { IDBPDatabase } from "idb";
 import type { MobileAppDB, OfflinePhotoQueueEntry, SyncQueueEntry } from "./db";
+import { classifyQueuedItems } from "./sync-queue-classify";
 import { AuditCampaignSchema, AuditFindingSchema, AuditInspectionSchema, AuditSettingsSchema, AuditTemplateSchema } from "../../../web-portal/lib/audit-assurance-types";
 import { AuditAssuranceSchema, EquipmentInspectionSheetSchema, completeEquipmentInspection, defaultKmisConfig } from "../../../web-portal/lib/equipment-inspection";
 import { seedSiteData } from "../../../web-portal/lib/demo-seed";
@@ -261,12 +262,27 @@ async function synchronizePortalOnce(
   db: IDBPDatabase<MobileAppDB>, site: SiteId, person: string,
   queued: SyncQueueEntry[], photos: OfflinePhotoQueueEntry[], signal?: AbortSignal,
 ) {
-  // V95 (Section 145): only PENDING items reach this function, so once stuck items
-  // are marked FAILED the X-CAFM-Revision fast path resumes automatically and the
-  // tab stops downloading the full ~2.9 MB state every poll.
-  let response = await request(site, person, "GET", undefined, signal, queued.length === 0 && photos.length === 0 ? knownRevisions.get(site) : undefined);
+  // V96 (Section 146): classify the queue from LOCAL data only and persist FAILED
+  // marks BEFORE any server contact, so a backend outage can no longer keep
+  // undrainable items PENDING (the badge drops and the reasons stay visible).
+  const localRequests = await db.getAll("workRequests");
+  const localById = new Map(localRequests.map((item) => [item.WR_ID, item]));
+  const { selected, selectedPhotos, failedEntries, failedMessages, undrainable } = classifyQueuedItems(localById, site, queued, photos);
+  if (failedEntries.size > 0) {
+    const failTx = db.transaction(["syncQueue", "photoQueue"], "readwrite");
+    for (const failed of failedEntries.values()) {
+      const message = failedMessages.get(failed.QueueId) ?? "Invalid legacy synchronization item.";
+      if ("Payload" in failed) await failTx.objectStore("syncQueue").put({ ...failed, SyncStatus: "FAILED", ErrorMessage: message });
+      else await failTx.objectStore("photoQueue").put({ ...failed, SyncStatus: "FAILED", ErrorMessage: message });
+    }
+    await failTx.done;
+  }
+  const drainable = selected.length + selectedPhotos.length;
+  // V95 (Section 145) + V96: the X-CAFM-Revision fast path is used whenever nothing
+  // drainable remains, so the tab stops downloading the full ~2.9 MB state per poll.
+  let response = await request(site, person, "GET", undefined, signal, drainable === 0 ? knownRevisions.get(site) : undefined);
   if (response.unchanged) {
-    return { synced: 0, failed: 0, pending: queued.length + photos.length, lastSyncTime: new Date().toISOString() };
+    return { synced: 0, failed: failedEntries.size + undrainable, pending: drainable, lastSyncTime: new Date().toISOString() };
   }
   if (!response.state) {
     try {
@@ -295,58 +311,15 @@ async function synchronizePortalOnce(
       state.workRequests.some((item) => item.SiteId !== site)) {
     throw new Error("The portal returned records belonging to another site.");
   }
-  const localRequests = await db.getAll("workRequests");
-  const localById = new Map(localRequests.map((item) => [item.WR_ID, item]));
+  // V96 (Section 146): selected/failedEntries/failedMessages/undrainable were already
+  // computed by classifyQueuedItems() above, before the server GET.
   const applied = new Set(state.mobileMutationIds ?? []);
-  const failedMessages = new Map<string, string>();
-  const failedEntries = new Map<string, SyncQueueEntry | OfflinePhotoQueueEntry>();
   const markFailed = (item: SyncQueueEntry | OfflinePhotoQueueEntry, error: unknown) => {
     const message = error instanceof Error ? error.message : "Invalid legacy synchronization item.";
     console.error(`Skipping malformed mobile sync item ${item.QueueId}:`, error);
     failedEntries.set(item.QueueId, item);
     failedMessages.set(item.QueueId, message);
   };
-  const selected: SyncQueueEntry[] = [];
-  const selectedPhotos: OfflinePhotoQueueEntry[] = [];
-  let undrainable = 0; // V95: malformed items are counted as failed in the result so they are never invisible
-  for (const item of queued) {
-    if (!item || typeof item.QueueId !== "string" || !item.QueueId) {
-      console.error("Skipping malformed mobile sync item with no queue ID:", item);
-      undrainable++;
-      continue;
-    }
-    if (!item.Payload || typeof item.Payload !== "object" || Array.isArray(item.Payload)) {
-      markFailed(item, new Error("Queued mutation has an invalid payload."));
-      continue;
-    }
-    if (item.MutationType === "AUDIT_FINDING" || item.MutationType === "EQUIPMENT_INSPECTION") {
-      if (typeof item.Payload.siteId !== "string") markFailed(item, new Error("Queued mutation has no site ID."));
-      else if (item.Payload.siteId === site) selected.push(item);
-      else markFailed(item, new Error(`Queued change belongs to site ${item.Payload.siteId} but this device syncs ${site}; it has been kept and flagged.`));
-      continue;
-    }
-    const wrId = item.Payload.WR_ID;
-    if (typeof wrId !== "string") { markFailed(item, new Error("Queued mutation has no work request ID.")); continue; }
-    const itemSite = item.MutationType === "WR_UPDATE" ? item.Payload.SiteId : localById.get(wrId)?.SiteId;
-    if (typeof itemSite !== "string") { markFailed(item, new Error("Cannot determine the site of queued mutation.")); continue; }
-    if (itemSite === site) selected.push(item);
-    else markFailed(item, new Error(`Queued change belongs to site ${itemSite} but this device syncs ${site}; it has been kept and flagged.`));
-  }
-  for (const photo of photos) {
-    if (!photo || typeof photo.QueueId !== "string" || !photo.QueueId) {
-      console.error("Skipping malformed mobile photo item with no queue ID:", photo);
-      continue;
-    }
-    if (typeof photo.WR_ID !== "string" || typeof photo.CompressedDataUrl !== "string" ||
-        typeof photo.CreatedAt !== "string" || !Number.isFinite(photo.CompressedSizeKB)) {
-      markFailed(photo, new Error("Queued photo has an invalid payload."));
-      continue;
-    }
-    const itemSite = localById.get(photo.WR_ID)?.SiteId;
-    if (!itemSite) { markFailed(photo, new Error("Cannot determine the site of queued photo.")); continue; }
-    if (itemSite === site) selectedPhotos.push(photo);
-    else markFailed(photo, new Error(`Queued photo belongs to site ${itemSite} but this device syncs ${site}; it has been kept and flagged.`));
-  }
 
   const updates = selected.filter((entry) => entry.MutationType === "WR_UPDATE" || entry.MutationType === "WR_ASSIGNMENT")
     .sort((a, b) => a.CreatedAt.localeCompare(b.CreatedAt) || a.QueueId.localeCompare(b.QueueId));
