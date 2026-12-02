@@ -323,7 +323,7 @@ export default function App() {
       void engine.syncNow().then((status) => { lastBackgroundError.current = ""; window.dispatchEvent(new Event("cafm-sync-success")); if (status.synced || resumedSync.current) { setSyncNotice(`Synchronization complete. ${status.synced} changes sent; ${status.pending} remain queued.`); resumedSync.current = false; } return refreshData(); }).catch((error: unknown) => { const message = error instanceof Error ? error.message : "Background sync failed."; if (message.includes("already in progress") || message.includes("aborted")) return; console.error("Background sync failed:", error); if (lastBackgroundError.current !== message) { lastBackgroundError.current = message; notify(message); } });
     };
     sync();
-    const interval = window.setInterval(sync, 5000);
+    const interval = window.setInterval(sync, 15000);
     return () => window.clearInterval(interval);
   }, [engine, activeSiteId, currentTechnicianId, isSimulatedOffline, refreshData]);
 

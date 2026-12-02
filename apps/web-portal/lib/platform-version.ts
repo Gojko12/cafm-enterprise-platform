@@ -1,4 +1,10 @@
 // Bump this on every platform release, in the same rhythm as apps/mobile-app/src/version.ts.
+// V94 (Section 144) Lightweight sync: a client that offers its current revision
+// via the X-CAFM-Revision header now gets a tiny "unchanged" envelope without
+// the server reading the multi-megabyte state blocks at all; a full read is
+// fetched as one small request per site instead of a single cross-site
+// payload, and the mobile app polls every 15 s instead of 5 s.
+// MASTER_SPEC Section 144.
 // V60 = Data integrity health check (Section 110): the rename cascade now also
 // rewrites the PM targetKey snapshot on work requests (and the location-keyed
 // audit family: campaigns, findings, inspections, CIFM people, onboarding),
@@ -402,4 +408,4 @@
 
 // V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
 // draw them under the room overlays, align tool, Supabase Storage bucket.
-export const PLATFORM_VERSION = "V93";
+export const PLATFORM_VERSION = "V94";

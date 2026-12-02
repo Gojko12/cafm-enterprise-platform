@@ -44,7 +44,10 @@ const stateSchema = z.object({
   try { return migratePmState(state); }
   catch (error) { context.addIssue({ code: "custom", message: error instanceof Error ? error.message : "Invalid PM blueprint family state." }); return z.NEVER; }
 });
-const responseSchema = z.object({ revision: z.number().int().nonnegative(), state: stateSchema.nullable() });
+const responseSchema = z.object({ revision: z.number().int().nonnegative(), state: stateSchema.nullable(), unchanged: z.boolean().optional() });
+// V94: the revision the app last saw per site, offered to the portal so an unchanged
+// state is answered with a tiny envelope instead of re-downloading everything.
+const knownRevisions = new Map<string, number>();
 const stepSchema = z.object({
   AuditId: z.string().min(1), StepId: z.string().min(1), WR_ID: z.string().min(1),
   Action: z.enum(["PASS", "FAIL", "UPDATE_VALUE"]), Result: z.union([z.string(), z.number(), z.boolean()]).optional(),
@@ -74,7 +77,7 @@ export function stable(value: unknown): string {
   return JSON.stringify(value);
 }
 
-async function request(site: SiteId, person: string, method: "GET" | "POST", body?: unknown, signal?: AbortSignal) {
+async function request(site: SiteId, person: string, method: "GET" | "POST", body?: unknown, signal?: AbortSignal, knownRevision?: number) {
   const token = import.meta.env.VITE_CAFM_SYNC_TOKEN;
   const override = localStorage.getItem("cafm_api_base_url")?.trim() || import.meta.env.VITE_API_BASE_URL?.trim();
   let endpoint = "/api/cafm-state";
@@ -90,6 +93,7 @@ async function request(site: SiteId, person: string, method: "GET" | "POST", bod
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       "X-CAFM-Site-Id": site || "02-ESOC",
       "X-CAFM-Person": person,
+      ...(knownRevision ? { "X-CAFM-Revision": String(knownRevision) } : {}),
       ...(body ? { "Content-Type": "application/json" } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
@@ -251,7 +255,10 @@ async function synchronizePortalOnce(
   db: IDBPDatabase<MobileAppDB>, site: SiteId, person: string,
   queued: SyncQueueEntry[], photos: OfflinePhotoQueueEntry[], signal?: AbortSignal,
 ) {
-  let response = await request(site, person, "GET", undefined, signal);
+  let response = await request(site, person, "GET", undefined, signal, queued.length === 0 && photos.length === 0 ? knownRevisions.get(site) : undefined);
+  if (response.unchanged) {
+    return { synced: 0, failed: 0, pending: queued.length + photos.length, lastSyncTime: new Date().toISOString() };
+  }
   if (!response.state) {
     try {
       response = await request(site, person, "POST", { revision: response.revision, state: seedSiteData(site) }, signal);
@@ -263,6 +270,7 @@ async function synchronizePortalOnce(
     }
   }
   if (!response.state) throw new Error("The portal did not initialize this site. Retry synchronization.");
+  knownRevisions.set(site, response.revision);
   const state = response.state;
   if (state.buildings.some((item) => item.SiteId !== site) ||
       state.floors.some((item) => item.SiteId !== site) ||
@@ -479,7 +487,8 @@ async function synchronizePortalOnce(
   const changed = [...applied].some((id) => !serverMutationIds.has(id));
   state.mobileMutationIds = [...applied];
   if (changed) {
-    await request(site, person, "POST", { revision: response.revision, state }, signal);
+    const saved = await request(site, person, "POST", { revision: response.revision, state }, signal);
+    knownRevisions.set(site, saved.revision);
   }
 
   const syncedAt = new Date().toISOString();

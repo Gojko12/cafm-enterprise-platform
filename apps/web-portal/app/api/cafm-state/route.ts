@@ -426,8 +426,12 @@ async function supabaseRequest(storage: Extract<Backend, { kind: "supabase" }>, 
 async function loadSupabaseDatabase(storage: Extract<Backend, { kind: "supabase" }>): Promise<Database> {
   const revisionRowSchema = z.array(z.object({ site_id: z.string().min(1), revision: z.number().int().nonnegative() }));
   const revisions = revisionRowSchema.parse(await supabaseRequest(storage, "/cafm_site_revision?select=site_id,revision&order=site_id") ?? []);
-  const blocks = z.array(z.object({ site_id: z.string().min(1), kind: z.string().min(1), payload: z.unknown() }))
-    .parse(await supabaseRequest(storage, "/cafm_blocks?select=site_id,kind,payload&order=site_id") ?? []);
+  // V94: one small request per site instead of a single cross-site payload fetch, so no
+  // single read can outrun the hosting statement timeout on small compute instances.
+  const blockSchema = z.array(z.object({ site_id: z.string().min(1), kind: z.string().min(1), payload: z.unknown() }));
+  const perSiteBlocks = await Promise.all(revisions.map((row) =>
+    supabaseRequest(storage, `/cafm_blocks?select=site_id,kind,payload&site_id=eq.${encodeURIComponent(row.site_id)}`)));
+  const blocks = blockSchema.parse(perSiteBlocks.flatMap((rows) => Array.isArray(rows) ? rows : []));
   if (!revisions.length) {
     const migrated = z.object({ migratedSites: z.number().int().nonnegative().default(0) })
       .parse(await supabaseRequest(storage, "/rpc/cafm_migrate_v44", { method: "POST", body: "{}" }) ?? {});
@@ -490,6 +494,22 @@ export async function GET(request: Request) {
   if (!authorize(request)) return reply(request, { error: "Local demo sync is disabled or the token is invalid." }, 401);
   try {
     const storage = await backend();
+    // V94 fast path: an idle client that offers its current revision gets the tiny
+    // unchanged envelope without reading the multi-megabyte state blocks at all.
+    if (storage.kind === "supabase") {
+      const known = Number(request.headers.get("x-cafm-revision"));
+      if (known > 0) {
+        const rows = z.array(z.object({ site_id: z.string().min(1), revision: z.number().int().nonnegative() }))
+          .parse(await supabaseRequest(storage, "/cafm_site_revision?select=site_id,revision") ?? []);
+        const currentRevision = rows.find((row) => row.site_id === site)?.revision;
+        if (currentRevision !== undefined && currentRevision === known) {
+          const unchanged = reply(request, { revision: currentRevision, state: null, unchanged: true });
+          unchanged.headers.set("X-CAFM-Storage", storage.kind);
+          unchanged.headers.set("X-CAFM-Unchanged", "1");
+          return unchanged;
+        }
+      }
+    }
     const { database } = await load(storage);
     const current = database.sites[site];
     // Stage C: an idle client that offers its known revision and is already current gets a

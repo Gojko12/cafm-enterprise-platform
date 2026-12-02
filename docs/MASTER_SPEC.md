@@ -1516,3 +1516,48 @@ Verification: sidebar V93 after deploy; the header shows "Reload from
 server" and no Reset Demo Data button; clicking it on a healthy tab reloads
 the same clean state; the password-gated reset cannot be reached from the
 UI any more.
+
+## Section 144 - V94: Lightweight sync (revision fast path + per-site reads)
+
+Problem (live, 02-12): the free Supabase Nano instance (CPU pegged at 91-97%,
+"organization exceeded its quota" banner) could not finish the single
+cross-site cafm_blocks read (~12 MB for 5 sites) inside the hosting statement
+timeout, so every GET /api/cafm-state failed with HTTP 500 "Could not read
+the persisted CAFM state" after 45-60 s. The mobile app then re-downloaded
+the full state every 5 s per open tab, which kept the instance saturated and
+blocked every sync (a technician's completed checklist stayed stuck in the
+device queue for days). Root cause is architectural: every poll paid the full
+multi-megabyte read even when nothing changed.
+
+V94 changes (no schema change, no SQL, no data migration):
+
+1. GET fast path (app/api/cafm-state/route.ts): before any state block is
+   read, the route queries only cafm_site_revision (a handful of tiny rows);
+   when the client offers its current revision in the X-CAFM-Revision header
+   the server answers with the existing Stage C envelope
+   { revision, state: null, unchanged: true } (X-CAFM-Unchanged: 1) without
+   touching cafm_blocks at all. An idle tab now costs the database one
+   sub-second query per poll instead of a 12 MB payload fetch.
+2. loadSupabaseDatabase: the single /cafm_blocks cross-site query is replaced
+   by one small per-site request per known site (Promise.all), so no single
+   read can outrun the hosting statement timeout on small compute instances.
+   Assembly, migration and validation are unchanged.
+3. Mobile app (apps/mobile-app/src/lib/portal-sync.ts): responseSchema accepts
+   the unchanged envelope; synchronizePortalOnce offers the site's last seen
+   revision (module-level knownRevisions map, updated after every full GET and
+   every save POST) via X-CAFM-Revision, but only while both queues are empty;
+   an unchanged answer returns immediately as
+   { synced: 0, failed: 0, pending: <queue sizes> } and never falls into the
+   seed-site branch (state: null is only treated as "site not initialized"
+   when the portal does not mark the response unchanged). Saving after a
+   change still fetches the full state, as before.
+4. Mobile poll interval (App.tsx): background sync runs every 15 s instead of
+   every 5 s. The web portal already sent X-CAFM-Revision
+   (lib/cafm-state-request.ts) and benefits from the fast path unchanged.
+
+Measured effect: idle polls drop from ~2.9 MB responses (after a 12 MB
+database read) to a 45-byte envelope; a full GET reads each site's blocks in
+a request sized for one site. The heavy full-state POST (client upload plus
+cross-site checks) is deliberately left for the delta-sync version.
+
+Commit: "V94 Section 144 lightweight sync fast path".
