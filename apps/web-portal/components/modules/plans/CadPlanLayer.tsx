@@ -47,32 +47,39 @@ export function CadPlanLayer({
   transform: PlanTransform;
   viewBox: { minX: number; minY: number; width: number; height: number };
 }) {
-  const [dxf, setDxf] = useState<DxfPlanRender | null>(null);
+  const [rendered, setRendered] = useState<{ id: string; dxf: DxfPlanRender } | null>(null);
   const [failed, setFailed] = useState(false);
+  const planId = plan?.id;
+  const planUrl = plan?.publicUrl;
+  const planFormat = plan?.format;
 
+  // V90 (Section 140): depend only on the plan's identity fields, never on
+  // the raw plan object. The store world is replaced on every sync poll,
+  // so the old `plan` dependency re-ran this effect each time and briefly
+  // nulled the drawing: the underlay flickered or vanished. Keeping the
+  // previous render while the cache answers removes the blink.
   useEffect(() => {
     let cancelled = false;
     setFailed(false);
-    setDxf(null);
-    if (!plan || plan.format !== "dxf") return;
-    fetchAndRenderDxf(plan.id, plan.publicUrl)
-      .then((rendered) => { if (!cancelled) setDxf(rendered); })
+    if (!planId || planFormat !== "dxf" || !planUrl) return;
+    fetchAndRenderDxf(planId, planUrl)
+      .then((dxfRender) => { if (!cancelled) setRendered({ id: planId, dxf: dxfRender }); })
       .catch(() => { if (!cancelled) setFailed(true); });
     return () => { cancelled = true; };
-  }, [plan?.id, plan?.publicUrl, plan?.format, plan]);
+  }, [planId, planUrl, planFormat]);
 
   if (!plan || !visible) return null;
   if (plan.format === "pdf") return null; // view-only; the manager shows the Open link
-  if (plan.format === "dxf" && (!dxf || failed)) return null; // nothing to draw yet (or unreadable)
+  if (plan.format === "dxf" && (failed || !rendered || rendered.id !== plan.id)) return null; // nothing to draw for this plan yet (or unreadable)
 
   const groupTransform = `translate(${transform.offsetX} ${transform.offsetY}) scale(${transform.scale})`;
 
-  if (plan.format === "dxf" && dxf) {
+  if (plan.format === "dxf" && rendered && rendered.id === plan.id) {
     return (
       <g
         transform={groupTransform}
         opacity={opacity}
-        dangerouslySetInnerHTML={{ __html: dxf.svg }}
+        dangerouslySetInnerHTML={{ __html: rendered.dxf.svg }}
       />
     );
   }

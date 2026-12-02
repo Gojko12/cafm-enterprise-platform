@@ -191,6 +191,28 @@ export function CadPlanManager({
     }
   }
 
+  // V90 (Section 140): remove the active plan without a state API call.
+  // The record is deleted from cadPlans and the removal is appended to the
+  // audit log; the stored file stays in the bucket (harmless, unreferenced).
+  // The server schema only allows status active|superseded, so deleting the
+  // record is the honest representation of "removed". Rooms never change.
+  function removePlan() {
+    if (!activePlan) return;
+    const fileName = activePlan.fileName;
+    if (!window.confirm(`Remove the plan "${fileName}" from this floor? Rooms stay untouched; the stored file remains in the bucket.`)) return;
+    const planId = activePlan.id;
+    const at = new Date().toISOString();
+    setData((current) => ({
+      ...current,
+      cadPlans: (current.cadPlans ?? []).filter((plan) => plan.id !== planId),
+      cadPlanAuditLog: [
+        ...(current.cadPlanAuditLog ?? []),
+        { id: crypto.randomUUID(), planId, siteId: activeSiteId, action: "removed", fileName, actor: activePerson, at },
+      ],
+    }));
+    setStatus("Plan removed. Rooms are untouched.");
+  }
+
   function acceptFile(list: FileList | null) {
     const file = list?.[0];
     if (file) void uploadPlan(file);
@@ -262,6 +284,10 @@ export function CadPlanManager({
                     )}
                     <button type="button" onClick={() => fileInput.current?.click()} disabled={busy} className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 font-medium hover:bg-gray-50 disabled:opacity-50">
                       {busy ? "Uploading…" : "Replace plan"}
+                    </button>
+                    <button type="button" onClick={removePlan} disabled={busy} title="Remove the plan from this floor; rooms stay untouched"
+                      className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50">
+                      Remove plan
                     </button>
                   </div>
                 </>

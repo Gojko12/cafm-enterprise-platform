@@ -5,6 +5,8 @@ import { z } from "zod";
 import { GeoJSONPolygonSchema } from "@cafm/shared-schema";
 import type { Floor } from "@cafm/shared-schema";
 import { useCafmStore } from "@/lib/cafm-store";
+import { useSiteContext } from "@/lib/contexts/SiteContext";
+import type { CadPlan } from "@/lib/cafm-data";
 
 const resultSchema = z.object({
   rooms: z.array(z.object({
@@ -29,6 +31,7 @@ const resultSchema = z.object({
 
 export function CadUpload({ floor }: { floor: Floor }) {
   const { setData } = useCafmStore();
+  const { activeSiteId, activePerson } = useSiteContext();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
 
@@ -52,6 +55,46 @@ export function CadUpload({ floor }: { floor: Floor }) {
         throw new Error(typeof result === "object" && result !== null && "error" in result ? String(result.error) : "CAD extraction failed.");
       }
       const parsed = resultSchema.parse(result);
+      // V90 (Section 140): a real file upload now does both jobs at once.
+      // The rooms and desks are extracted below AND the drawing is stored as
+      // the plan for this floor, so the same DXF never has to be uploaded
+      // twice. A plan-storage failure never loses the room import.
+      let planNote = "";
+      let newPlan: CadPlan | null = null;
+      if (file) {
+        try {
+          const planForm = new FormData();
+          planForm.append("file", file);
+          planForm.append("siteId", activeSiteId);
+          planForm.append("buildingId", floor.bl_id);
+          planForm.append("levelName", floor.LevelName);
+          planForm.append("uploadedBy", activePerson);
+          const planResponse = await fetch("/api/cad-plans", { method: "POST", body: planForm });
+          const planResult: { storagePath?: string; publicUrl?: string; sizeBytes?: number; format?: CadPlan["format"]; fileName?: string; error?: string } = await planResponse.json();
+          if (planResponse.ok && planResult.storagePath && planResult.publicUrl && planResult.format) {
+            newPlan = {
+              id: crypto.randomUUID(),
+              siteId: activeSiteId,
+              buildingId: floor.bl_id,
+              levelName: floor.LevelName,
+              format: planResult.format,
+              fileName: planResult.fileName ?? file.name,
+              storagePath: planResult.storagePath,
+              publicUrl: planResult.publicUrl,
+              sizeBytes: planResult.sizeBytes ?? file.size,
+              uploadedBy: activePerson,
+              uploadedAt: new Date().toISOString(),
+              transform: { offsetX: 0, offsetY: 0, scale: 1 },
+              status: "active",
+            };
+            planNote = " The drawing was also saved as the plan for this floor.";
+          } else {
+            planNote = ` Rooms were imported, but the drawing could not be saved as the plan: ${planResult.error ?? `HTTP ${planResponse.status}`}.`;
+          }
+        } catch {
+          planNote = " Rooms were imported, but the drawing could not be saved as the plan (network error).";
+        }
+      }
       setData((current) => {
         const rooms = [...current.rooms];
         for (const extracted of parsed.rooms) {
@@ -83,10 +126,27 @@ export function CadUpload({ floor }: { floor: Floor }) {
           deskType: desk.desk_type,
           isPermanent: desk.is_permanent,
         })));
-        return { ...current, rooms, desks };
+        if (!newPlan) return { ...current, rooms, desks };
+        return {
+          ...current,
+          rooms,
+          desks,
+          cadPlans: [
+            ...(current.cadPlans ?? []).map((plan) =>
+              plan.siteId === activeSiteId && plan.buildingId === floor.bl_id && plan.levelName === floor.LevelName && plan.status === "active"
+                ? { ...plan, status: "superseded" as const }
+                : plan,
+            ),
+            newPlan,
+          ],
+          cadPlanAuditLog: [
+            ...(current.cadPlanAuditLog ?? []),
+            { id: crypto.randomUUID(), planId: newPlan.id, siteId: activeSiteId, action: "uploaded", fileName: newPlan.fileName, actor: activePerson, at: newPlan.uploadedAt },
+          ],
+        };
       });
       const summary = `Imported ${parsed.rooms.length} rooms; ${parsed.desks.length} desks extracted.`;
-      setMessage(parsed.notes?.length ? `${summary} ${parsed.notes.join(" ")}` : summary);
+      setMessage(parsed.notes?.length ? `${summary}${planNote} ${parsed.notes.join(" ")}` : `${summary}${planNote}`);
     } catch (error) {
       console.error("CAD upload failed", error);
       setMessage(error instanceof Error ? error.message : "CAD upload failed.");

@@ -344,6 +344,14 @@
 // component locations/FloorPlanPreview.tsx reuses CadPlanLayer.
 // MASTER_SPEC Section 138.
 
+// V90 (Section 140) One upload, both jobs: uploading a DXF through
+// "Upload DXF" now also stores the drawing as the floor plan (rooms and
+// underlay from a single file), the plan layer no longer flickers when
+// the sync engine replaces the world object, and the Plan panel gains a
+// "Remove plan" button (record deleted + audit entry; the stored file
+// stays in the bucket; rooms untouched).
+// MASTER_SPEC Section 140.
+
 // V89 (Section 139) Floor Plans never strands the user: the empty
 // "Please select a floor" screen now carries the same Building selector,
 // so picking a building jumps straight to its first floor without a detour
@@ -368,4 +376,4 @@
 
 // V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
 // draw them under the room overlays, align tool, Supabase Storage bucket.
-export const PLATFORM_VERSION = "V89";
+export const PLATFORM_VERSION = "V90";
