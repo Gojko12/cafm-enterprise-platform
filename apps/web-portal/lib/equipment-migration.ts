@@ -17,9 +17,18 @@ function rewrite(value: unknown, map: Map<string, string>, key?: string): unknow
     const exact = map.get(value);
     if (exact) return exact;
     if (key === "targetKey") {
-      let next = value;
-      for (const [from, to] of map) if (next.includes(from)) next = next.split(from).join(to);
-      return next;
+      // V99 (Section 149) targetKey writer fix: targetKey has a fixed shape (EQ:<code>, BL:<bl>,
+      // FL:<bl>|<floor>, RM:<bl>|<floor>|<room>), so replace exact code segments only. The previous
+      // blind substring substitution chained across scope-chain passes whenever a legacy code was a
+      // short digit run that recurs inside the generated 10-digit codes, growing PM targetKeys
+      // exponentially on every load/save (the 97 MB state incident: digit runs up to 562,235 chars).
+      if (value.startsWith("EQ:")) return `EQ:${map.get(value.slice(3)) ?? value.slice(3)}`;
+      if (value.startsWith("BL:")) return value;
+      if (value.startsWith("FL:") || value.startsWith("RM:")) {
+        const prefix = value.slice(0, 3);
+        return `${prefix}${value.slice(3).split("|").map((part) => map.get(part) ?? part).join("|")}`;
+      }
+      return map.get(value) ?? value;
     }
     return value;
   }

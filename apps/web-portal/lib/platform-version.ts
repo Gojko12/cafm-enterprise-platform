@@ -1,4 +1,21 @@
 // Bump this on every platform release, in the same rhythm as apps/mobile-app/src/version.ts.
+// V100 (Section 150) Room Registry integrity view + decommission wizard (web only):
+// new /admin/room-registry page lists every room with geometry / CAD / BIM coverage
+// chips plus content counts, integrity tabs (No plan geometry, No BIM model, No CAD
+// plan, Dangling equipment), and a decommission wizard that inventories equipment,
+// desks, open + completed work requests, room PM schedules and freezes, then applies
+// every decision in ONE setData (rooms removed, equipment/desks moved or deleted,
+// open WRs moved or cancelled with reason, schedules retargeted or deactivated).
+// BIM-sourced equipment is never deleted; completed WRs and freezes are never
+// changed. MASTER_SPEC Section 150. Mobile unchanged (stays V38).
+//
+// V99 (Section 149) targetKey writer fix: lib/equipment-migration.ts rewrite() no
+// longer does blind substring substitution inside PM targetKey values; segments are
+// split on "|" and only exact EQ:/BL:/FL:/RM: map matches are replaced, so a short
+// legacy equipment code can no longer recurse inside generated 10-digit codes
+// (root cause of the 97 MB / 562k-char digit-run incident). wr-target-repair.ts
+// still heals legacy-shape keys on save. MASTER_SPEC Section 149. Mobile unchanged.
+
 // V97 (Section 147) Normalize the last JSON blob kinds into typed tables: 15 remaining
 // cafm_blocks_store kinds (5 record arrays, 3 scalar lists, 7 singleton objects) move
 // to dedicated tables with typed columns + indexes; cafm_blocks view grows to 51 parts;
@@ -428,4 +445,4 @@
 
 // V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
 // draw them under the room overlays, align tool, Supabase Storage bucket.
-export const PLATFORM_VERSION = "V97";
+export const PLATFORM_VERSION = "V100";
