@@ -489,4 +489,15 @@
 // observe-logged while GET stays token-gated so token-only scripts keep
 // working. The Monday sync-parse fix moves to V105.
 // MASTER_SPEC Section 154.
-export const PLATFORM_VERSION = "V104";
+
+// V105 (Section 155) ESA-preparation WP-3, phase 1: the state persistence
+// mechanics (backend resolution, Supabase PostgREST transport, atomic file
+// replacement, error mapping) move from the cafm-state route into the new
+// server-only lib/server/database.ts, establishing the database seam: a
+// DatabaseAdapter interface that a future PgAdapter (direct node-postgres
+// against a local Docker Postgres 16) implements without touching the route
+// or any business code. Behavior identical to the inline code it replaces
+// (same requests, same error strings, same file semantics); route.ts shrinks
+// 657 -> 558 lines. The Monday sync-parse fix moves to V106.
+// MASTER_SPEC Section 155.
+export const PLATFORM_VERSION = "V105";

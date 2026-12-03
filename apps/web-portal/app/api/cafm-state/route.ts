@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { allowDemoReset, authorizeSyncRequest } from "@/lib/server-auth";
-import { constants } from "node:fs";
-import { access, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
-import os from "node:os";
+import { open, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
+import { loadSupabaseRaw, persistenceError, replaceDatabase, resolveBackend, supabaseRequest, type Backend } from "@/lib/server/database";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 // Bypass Next's optimized barrel cache, which can retain an outdated export table.
@@ -295,7 +294,6 @@ const databaseSchema = z.preprocess(migrateLegacySiteIds, z.object({
   return { sites: Object.fromEntries(entries.map(([site, entry], index) => [site, { ...entry, state: states[index] }])) };
 });
 type Database = z.infer<typeof databaseSchema>;
-type Backend = { kind: "supabase"; url: string; key: string } | { kind: "disk" | "temporary"; directory: string; filename: string; lockFile: string };
 type StoredDatabase = { database: Database; version: string | null };
 declare global {
   var __CAFM_CLOUD_STATE__: Database | undefined;
@@ -367,83 +365,10 @@ function validateSite(state: z.infer<typeof stateSchema>, site: string): string 
 }
 
 
-async function backend(): Promise<Backend> {
-  const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
-  if (url || key) {
-    if (!url || !key) throw new Error("Both SUPABASE_URL and a Supabase key are required.");
-    const parsedUrl = new URL(url);
-    if (parsedUrl.protocol !== "https:" && parsedUrl.hostname !== "localhost" && parsedUrl.hostname !== "127.0.0.1") throw new Error("Supabase URL must use HTTPS.");
-    return { kind: "supabase", url: `${url.replace(/\/+$/, "")}/rest/v1`, key };
-  }
-  const directory = path.join(process.cwd(), ".data");
-  try {
-    if (process.env.VERCEL) throw Object.assign(new Error("Serverless deployment"), { code: "EROFS" });
-    await mkdir(directory, { recursive: true });
-    await access(directory, constants.W_OK);
-    return { kind: "disk", directory, filename: path.join(directory, "cafm-db.json"), lockFile: path.join(directory, "cafm-db.lock") };
-  } catch (error) {
-    const code = error instanceof Error && "code" in error ? error.code : undefined;
-    if (code !== "EROFS" && code !== "EACCES" && code !== "EPERM") throw error;
-    try { await access(path.join(directory, "cafm-db.json")); throw new Error("Existing CAFM database is not writable; refusing to switch storage."); }
-    catch (existingError) {
-      if (!(existingError instanceof Error && "code" in existingError && existingError.code === "ENOENT")) throw existingError;
-    }
-    const temporaryDirectory = path.join(os.tmpdir(), "cafm-state");
-    await mkdir(temporaryDirectory, { recursive: true });
-    console.warn("CAFM state is using temporary, instance-local storage; it is not durable or shared between instances.");
-    return { kind: "temporary", directory: temporaryDirectory, filename: path.join(temporaryDirectory, "cafm-db.json"), lockFile: path.join(temporaryDirectory, "cafm-db.lock") };
-  }
-}
-
-async function supabaseRequest(storage: Extract<Backend, { kind: "supabase" }>, query: string, init: RequestInit = {}) {
-  const response = await fetch(`${storage.url}${query}`, {
-    ...init,
-    headers: { apikey: storage.key, Authorization: `Bearer ${storage.key}`, "Content-Type": "application/json", Prefer: "return=representation", ...init.headers },
-    cache: "no-store",
-  });
-  if (!response.ok) {
-    if (response.status === 409) return null;
-    if (response.status === 404) throw new Error("V44 CAFM database objects are missing; run scripts/supabase-v44-blocks.sql once in the Supabase SQL editor.");
-    const body = await response.text();
-    // SQLSTATE 40001 from cafm_save_state surfaces as a conflict, whatever HTTP status the gateway picked.
-    if (body.includes("State has changed; reload and resolve the conflict.")) return null;
-    if (response.status === 413) throw new Error("The site state is too large for the database API; the Stage B split (per-collection writes) is required.");
-    throw new Error(`Supabase CAFM state request failed (${response.status}); check table, permissions, and configuration.`);
-  }
-  return response.json() as Promise<unknown>;
-}
-
-// V44 database layout: one row per site and per state collection (cafm_blocks + cafm_site_revision).
-// Loaded by reading all revision rows and all block rows, assembling the same multi-site Database
-// object the single-blob era produced, so every downstream check is unchanged.
-async function loadSupabaseDatabase(storage: Extract<Backend, { kind: "supabase" }>): Promise<Database> {
-  const revisionRowSchema = z.array(z.object({ site_id: z.string().min(1), revision: z.number().int().nonnegative() }));
-  const revisions = revisionRowSchema.parse(await supabaseRequest(storage, "/cafm_site_revision?select=site_id,revision&order=site_id") ?? []);
-  // V94: one small request per site instead of a single cross-site payload fetch, so no
-  // single read can outrun the hosting statement timeout on small compute instances.
-  const blockSchema = z.array(z.object({ site_id: z.string().min(1), kind: z.string().min(1), payload: z.unknown() }));
-  const perSiteBlocks = await Promise.all(revisions.map((row) =>
-    supabaseRequest(storage, `/cafm_blocks?select=site_id,kind,payload&site_id=eq.${encodeURIComponent(row.site_id)}`)));
-  const blocks = blockSchema.parse(perSiteBlocks.flatMap((rows) => Array.isArray(rows) ? rows : []));
-  if (!revisions.length) {
-    const migrated = z.object({ migratedSites: z.number().int().nonnegative().default(0) })
-      .parse(await supabaseRequest(storage, "/rpc/cafm_migrate_v44", { method: "POST", body: "{}" }) ?? {});
-    if (migrated.migratedSites > 0) return loadSupabaseDatabase(storage);
-    return { sites: {} };
-  }
-  const sites: { [site: string]: { revision: number; state: Record<string, unknown> } } = {};
-  for (const row of revisions) sites[row.site_id] = { revision: row.revision, state: {} };
-  for (const row of blocks) {
-    const entry = sites[row.site_id];
-    if (entry) entry.state[row.kind] = row.payload;
-  }
-  return databaseSchema.parse({ sites });
-}
-
+// V105 (Section 155): backend resolution, the Supabase PostgREST transport, atomic file replacement and the error mapping now live in lib/server/database.ts (the WP-3 database seam: a future PgAdapter implements the same interface without touching this route).
 async function load(storage: Backend): Promise<StoredDatabase> {
   if (storage.kind === "supabase") {
-    return { database: await loadSupabaseDatabase(storage), version: null };
+    return { database: databaseSchema.parse(await loadSupabaseRaw(storage)), version: null };
   }
   try {
     return { database: databaseSchema.parse(JSON.parse(await readFile(storage.filename, "utf8"))), version: null };
@@ -455,30 +380,6 @@ async function load(storage: Backend): Promise<StoredDatabase> {
   }
 }
 
-async function replaceDatabase(temporary: string, filename: string) {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await rename(temporary, filename);
-      return;
-    } catch (error) {
-      const code = error instanceof Error && "code" in error ? error.code : undefined;
-      if (process.platform !== "win32" || (code !== "EPERM" && code !== "EBUSY") || attempt >= 4) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
-    }
-  }
-}
-
-function persistenceError(error: unknown) {
-  if (error instanceof z.ZodError || error instanceof SyntaxError) {
-    return "Could not persist the CAFM state: the existing database is invalid. The database was not replaced.";
-  }
-  const code = error instanceof Error && "code" in error ? error.code : undefined;
-  if (code === "ENOSPC") return "Could not persist the CAFM state: the server disk is full.";
-  if (code === "EACCES" || code === "EPERM") return "Could not persist the CAFM state: the server cannot write or replace the database file.";
-  if (code === "EBUSY") return "Could not persist the CAFM state: the database file is busy. Please retry.";
-  return "Could not persist the CAFM state. See the server log for details.";
-}
-
 export async function OPTIONS(request: Request) {
   return new Response(null, { status: 204, headers: cors(request) });
 }
@@ -487,7 +388,7 @@ export async function GET(request: Request) {
   const site = scope(request);
   if (!authorizeSyncRequest(request)) return reply(request, { error: "The CAFM sync API requires a valid token (CAFM_SYNC_TOKEN)." }, 401);
   try {
-    const storage = await backend();
+    const storage = await resolveBackend();
     // V94 fast path: an idle client that offers its current revision gets the tiny
     // unchanged envelope without reading the multi-megabyte state blocks at all.
     if (storage.kind === "supabase") {
@@ -539,7 +440,7 @@ export async function POST(request: Request) {
     if (Buffer.byteLength(text) > maxBytes) return reply(request, { error: "State exceeds 32 MB." }, 413);
     let json: unknown;
     try { json = JSON.parse(text); } catch { return reply(request, { error: "Invalid JSON." }, 400); }
-    const storage = await backend();
+    const storage = await resolveBackend();
     if (storage.kind !== "supabase") {
       releaseLock = (await acquireWriteLock(storage.lockFile)) ?? undefined;
       if (!releaseLock) return reply(request, { error: "Another state write is in progress." }, 503);
