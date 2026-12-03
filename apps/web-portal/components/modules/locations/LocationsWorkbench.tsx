@@ -291,7 +291,7 @@ export function LocationsWorkbench() {
             rowClassName={(item) => `${item.bl_id}:${item.LevelName}:${item.RoomCode}` === selection.roomKey ? "bg-blue-50" : item.IsActive === false ? "opacity-50" : ""} />}
         </section>
 
-        <section className="rounded-lg border bg-white p-4 shadow-sm">
+        <section className="rounded-lg border bg-white p-4 shadow-sm lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-auto">
           <LocationDetailsPanel kind={tab} building={selectedBuilding} floor={selectedFloor} room={selectedRoom}
             data={data} siteId={activeSiteId} canWrite={canWrite}
             onEdit={() => setEditing({ kind: tab, mode: "edit", building: selectedBuilding, floor: selectedFloor, room: selectedRoom })}
