@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { z } from "zod";
 import { GeoJSONPolygonSchema } from "@cafm/shared-schema";
+import { apiAuthHeaders } from "@/lib/api-auth";
 import type { Floor } from "@cafm/shared-schema";
 import { useCafmStore } from "@/lib/cafm-store";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
@@ -49,7 +50,7 @@ export function CadUpload({ floor }: { floor: Floor }) {
         headers = { "Content-Type": "application/json" };
         body = JSON.stringify({ generateSample: true });
       }
-      const response = await fetch("/api/cad-parse", { method: "POST", headers, body });
+      const response = await fetch("/api/cad-parse", { method: "POST", headers: { ...headers, ...apiAuthHeaders() }, body });
       const result: unknown = await response.json();
       if (!response.ok) {
         throw new Error(typeof result === "object" && result !== null && "error" in result ? String(result.error) : "CAD extraction failed.");
@@ -69,7 +70,7 @@ export function CadUpload({ floor }: { floor: Floor }) {
           planForm.append("buildingId", floor.bl_id);
           planForm.append("levelName", floor.LevelName);
           planForm.append("uploadedBy", activePerson);
-          const planResponse = await fetch("/api/cad-plans", { method: "POST", body: planForm });
+          const planResponse = await fetch("/api/cad-plans", { method: "POST", headers: apiAuthHeaders(), body: planForm });
           const planResult: { storagePath?: string; publicUrl?: string; sizeBytes?: number; format?: CadPlan["format"]; fileName?: string; error?: string } = await planResponse.json();
           if (planResponse.ok && planResult.storagePath && planResult.publicUrl && planResult.format) {
             newPlan = {

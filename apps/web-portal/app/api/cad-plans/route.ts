@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
+import { authorizeSyncRequest } from "@/lib/server-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -56,6 +57,7 @@ export async function POST(request: NextRequest) {
   const url = process.env.SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
   if (!url || !key) return reply({ error: "Server storage is not configured (SUPABASE_URL missing)." }, 500);
+  if (!authorizeSyncRequest(request)) return reply({ error: "The CAFM CAD API requires a valid token (CAFM_SYNC_TOKEN)." }, 401);
 
   let form: FormData;
   try {

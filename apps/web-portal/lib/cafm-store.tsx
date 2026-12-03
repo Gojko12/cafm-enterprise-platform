@@ -19,6 +19,7 @@ import { permanentPushFailure } from "./stuck-change";
 import { appendChangeLog, diffChangeLog } from "./change-log";
 import { StuckChangeAlert } from "@/components/common/StuckChangeAlert";
 import { resolveGovernanceActor } from "./governance-actor";
+import { demoResetEnabled } from "./feature-flags";
 export { stateRequest } from "./cafm-state-request";
 export { useActiveUserPermissions } from "./active-user-permissions";
 export { getEffectiveCraftpersonShift } from "./craftperson-shifts";
@@ -32,10 +33,6 @@ const PENDING_KEY = "cafm-demo-pending-v1";
 // v2 baselines keep only `{ revision }` metadata; v1 baselines duplicated the whole state
 // snapshot per site and pushed multi-site setups over Chrome's 5 MB localStorage quota.
 const BASE_KEY = "cafm-demo-base-v2";
-// V93 (Section 143): guard rail for the destructive reset (seed data overwrites
-// the server state). Not real security - the app has no auth - but it stops
-// accidental clicks, and the reset button is no longer visible in the UI.
-const RESET_PASSWORD = "geslo123";
 function normalizeServerState(state: DemoData, site: SiteId): DemoData {
   const remoteData = { ...seedData(), suppressedPmOccurrences: [], auditCampaigns: [], auditFindings: [], auditInspections: [], auditTemplates: [], auditAssurance: { checkpointTemplates: [ahuTemplate], equipmentInspections: [] }, ...state,
     roleDefinitions: "roleDefinitions" in state ? state.roleDefinitions : undefined,
@@ -570,10 +567,13 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
   };
 
   const reset = () => {
-    // V93 (Section 143): the reset replaces the SERVER state with demo seed
-    // data, so it is hidden from the UI and any caller must know the password.
-    const secret = window.prompt("Reset password required to replace the site data with demo seed data:");
-    if (secret !== RESET_PASSWORD) return;
+    // V103 (Section 153): the seed-overwriting demo reset is disabled unless the
+    // build opts in (NEXT_PUBLIC_CAFM_ENABLE_DEMO_RESET=1, never set in production
+    // profiles); the server additionally refuses force-reset POSTs unless
+    // CAFM_ALLOW_DEMO_RESET=1. The old hard-coded reset password is gone.
+    if (!demoResetEnabled) { setSyncError("Demo reset is disabled on this build."); return; }
+    const secret = window.prompt("Type RESET to replace the site data with demo seed data:");
+    if (secret !== "RESET") return;
     if (!window.confirm(`Replace saved demo data for ${site} with the Section 62 Visit #1 and 10-Year cycle seed? This cannot be undone.`)) return;
     const previous = current.current;
     const next = { ...scopeData(seedData(), site), mobileMutationIds: previous.mobileMutationIds };

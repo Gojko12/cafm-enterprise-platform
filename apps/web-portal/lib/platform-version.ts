@@ -466,4 +466,15 @@
 
 // V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
 // draw them under the room overlays, align tool, Supabase Storage bucket.
-export const PLATFORM_VERSION = "V102";
+// V103 (Section 153) ESA-preparation WP-1: deny-by-default API authorization
+// (new lib/server-auth.ts: CAFM_SYNC_TOKEN >= 32 chars required in production,
+// CAFM_ALLOW_OPEN_SYNC and CAFM_ALLOW_DEMO_RESET explicit transition switches,
+// timing-safe compare), token checks on the CAD/BIM routes, browser token
+// plumbing (new lib/api-auth.ts), CORS restricted to own host + localhost +
+// CAFM_ALLOWED_ORIGINS, the geslo123 reset password removed with the demo reset
+// feature-gated (new lib/feature-flags.ts), Firebase client SDK and root
+// Firebase config removed, the superspl.at splat showcase gated by
+// NEXT_PUBLIC_CAFM_ENABLE_SPLAT, example.com QR placeholders internalized,
+// QRCodeUrl schema relaxed from URL to plain string.
+// MASTER_SPEC Section 153.
+export const PLATFORM_VERSION = "V103";

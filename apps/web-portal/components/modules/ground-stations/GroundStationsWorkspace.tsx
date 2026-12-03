@@ -11,6 +11,7 @@ import {
   type RemoteStation,
 } from "@/lib/remote-stations";
 import { SplatLibrary } from "./SplatLibrary";
+import { splatShowcaseEnabled } from "@/lib/feature-flags";
 
 const KIND_LABELS: Record<RemoteStation["kind"], string> = {
   dsa: "Deep Space Antenna site",
@@ -58,10 +59,10 @@ export function GroundStationsWorkspace() {
             className={`px-3 py-1.5 ${tab === "stations" ? "bg-slate-200 font-semibold" : "hover:bg-slate-50"}`}>
             <Radio size={13} className="mr-1 inline" /> Stations ({REMOTE_STATIONS.length})
           </button>
-          <button type="button" aria-pressed={tab === "splats"} onClick={() => setTab("splats")}
+          {splatShowcaseEnabled && <button type="button" aria-pressed={tab === "splats"} onClick={() => setTab("splats")}
             className={`px-3 py-1.5 ${tab === "splats" ? "bg-slate-200 font-semibold" : "hover:bg-slate-50"}`}>
             <Satellite size={13} className="mr-1 inline" /> Splat 3D library
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -87,7 +88,7 @@ export function GroundStationsWorkspace() {
             </p>
           </div>
 
-          {station && <StationDetails station={station} onShowSplats={() => setTab("splats")} />}
+          {station && <StationDetails station={station} onShowSplats={splatShowcaseEnabled ? () => setTab("splats") : undefined} />}
         </div>
       ) : (
         <SplatLibrary />
@@ -96,7 +97,7 @@ export function GroundStationsWorkspace() {
   );
 }
 
-function StationDetails({ station, onShowSplats }: { station: RemoteStation; onShowSplats: () => void }) {
+function StationDetails({ station, onShowSplats }: { station: RemoteStation; onShowSplats?: () => void }) {
   const mapHref = `https://www.openstreetmap.org/?mlat=${station.lat}&mlon=${station.lon}#map=12/${station.lat}/${station.lon}`;
   return (
     <div className="space-y-4">
@@ -181,9 +182,9 @@ function StationDetails({ station, onShowSplats }: { station: RemoteStation; onS
         <div className="rounded border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">
           <p className="font-semibold">3D captures without BIM (the splats plan)</p>
           <p>Instead of expensive BIM models, each station gets a walkable 3D capture from a drone flight and ordinary photos (Gaussian splatting), embedded like the examples in this platform.</p>
-          <button type="button" onClick={onShowSplats} className="mt-1 rounded border border-blue-700 bg-white px-2 py-1 font-semibold text-blue-800 hover:bg-blue-100">
+          {onShowSplats && <button type="button" onClick={onShowSplats} className="mt-1 rounded border border-blue-700 bg-white px-2 py-1 font-semibold text-blue-800 hover:bg-blue-100">
             Open the Splat 3D library →
-          </button>
+          </button>}
         </div>
       </div>
     </div>

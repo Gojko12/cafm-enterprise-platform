@@ -81,7 +81,7 @@ export const EquipmentSchema = z.object({
   bimBuildingId: z.string().min(1).optional(),
   bimCategory: z.string().min(1).optional(),
   bimTypeName: z.string().min(1).optional(),
-  QRCodeUrl: z.string().url().optional(),
+  QRCodeUrl: z.string().optional(),
   CreatedAt: z.string().min(1).optional(),
   UpdatedAt: z.string().min(1).optional(),
 }).superRefine((equipment, context) => {

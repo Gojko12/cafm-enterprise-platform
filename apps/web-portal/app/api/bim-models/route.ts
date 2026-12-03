@@ -4,6 +4,7 @@ import path from "node:path";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { upsertMarkInStepText } from "@/lib/ifc-step-mark";
+import { authorizeSyncRequest } from "@/lib/server-auth";
 import { LEGACY_SITE_ALIAS, normalizeSiteId } from "@cafm/shared-schema";
 
 export const runtime = "nodejs";
@@ -169,6 +170,7 @@ async function saveCompressedModel(siteId: string, buildingId: string, gzBytes: 
 }
 
 export async function GET(request: Request) {
+  if (!authorizeSyncRequest(request)) return reply({ error: "The CAFM BIM API requires a valid token (CAFM_SYNC_TOKEN)." }, 401);
   const url = new URL(request.url);
   const siteId = siteIdSchema.safeParse(url.searchParams.get("siteId") ?? "02-ESOC");
   if (!siteId.success) return reply({ error: "Invalid siteId." }, 400);
@@ -242,6 +244,7 @@ async function parseUpload(request: Request): Promise<NormalizedUpload | { error
 }
 
 export async function POST(request: Request) {
+  if (!authorizeSyncRequest(request)) return reply({ error: "The CAFM BIM API requires a valid token (CAFM_SYNC_TOKEN)." }, 401);
   try {
     const upload = await parseUpload(request);
     if ("error" in upload) return reply({ error: upload.error }, upload.status);
@@ -266,6 +269,7 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
+  if (!authorizeSyncRequest(request)) return reply({ error: "The CAFM BIM API requires a valid token (CAFM_SYNC_TOKEN)." }, 401);
   let payload: z.infer<typeof patchSchema>;
   try {
     payload = patchSchema.parse(await request.json());

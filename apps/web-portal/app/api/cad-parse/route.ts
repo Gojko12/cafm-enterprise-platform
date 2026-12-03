@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { NextResponse } from "next/server";
 import { extractSimpleDxf } from "@/lib/cad-dxf-fallback";
+import { authorizeSyncRequest } from "@/lib/server-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,6 +26,7 @@ const sample = [
 ].join("\n");
 
 export async function POST(request: Request) {
+  if (!authorizeSyncRequest(request)) return NextResponse.json({ error: "The CAFM CAD API requires a valid token (CAFM_SYNC_TOKEN)." }, { status: 401 });
   let directory: string | undefined;
   try {
     const type = request.headers.get("content-type") ?? "";

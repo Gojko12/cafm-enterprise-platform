@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import type { Floor } from "@cafm/shared-schema";
 import type { CadPlan } from "@/lib/cafm-data";
+import { apiAuthHeaders } from "@/lib/api-auth";
 import { useCafmStore } from "@/lib/cafm-store";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
 import { fetchAndRenderDxf, type PlanTransform } from "@/components/modules/plans/CadPlanLayer";
@@ -71,7 +72,7 @@ export function CadPlanManager({
       form.append("buildingId", floor.bl_id);
       form.append("levelName", floor.LevelName);
       form.append("uploadedBy", activePerson);
-      const response = await fetch("/api/cad-plans", { method: "POST", body: form });
+      const response = await fetch("/api/cad-plans", { method: "POST", headers: apiAuthHeaders(), body: form });
       const result: { storagePath?: string; publicUrl?: string; sizeBytes?: number; format?: CadPlan["format"]; fileName?: string; error?: string } = await response.json();
       if (!response.ok || !result.storagePath || !result.publicUrl || !result.format) {
         setStatus(result.error ?? "The upload failed. Please try again.");

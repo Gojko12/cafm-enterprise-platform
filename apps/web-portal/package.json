@@ -18,7 +18,6 @@
     "@react-three/drei": "^9.98.3",
     "@react-three/fiber": "^8.16.4",
     "@tanstack/react-table": "^8.17.3",
-    "firebase": "^10.10.0",
     "jspdf": "^2.5.1",
     "lucide-react": "^0.368.0",
     "next": "^14.1.0",

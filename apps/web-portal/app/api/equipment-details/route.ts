@@ -6,7 +6,8 @@ export const dynamic = "force-dynamic";
 
 type Rec = Record<string, unknown>;
 
-const allowedOrigins = new Set(["http://localhost:3000", "http://localhost:3001"]);
+const allowedOrigins = new Set(["http://localhost:3000", "http://localhost:3001",
+  ...(process.env.CAFM_ALLOWED_ORIGINS ?? "").split(",").map((value) => value.trim()).filter(Boolean)]);
 function cors(request: Request) {
   const origin = request.headers.get("origin");
   let allowed = false;
@@ -16,7 +17,7 @@ function cors(request: Request) {
       try {
         const host = new URL(origin);
         const own = [new URL(request.url).host, request.headers.get("host"), request.headers.get("x-forwarded-host")?.split(",")[0]?.trim()].filter(Boolean);
-        allowed = own.includes(host.host) || host.hostname === "localhost" || host.hostname === "127.0.0.1" || host.hostname.endsWith(".onrender.com") || host.hostname.endsWith(".vercel.app");
+        allowed = own.includes(host.host) || host.hostname === "localhost" || host.hostname === "127.0.0.1";
       } catch { allowed = false; }
     }
   }

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Box } from "lucide-react";
+import { apiAuthHeaders } from "@/lib/api-auth";
 
 export interface BimModelInfo {
   siteId: string;
@@ -21,7 +22,7 @@ const modelCache = new Map<string, Promise<BimModelInfo[]>>();
 /** Lists the `.ifc` models available for a site (memoised per site; `force` busts the cache). */
 export function fetchBimModels(siteId: string, force = false): Promise<BimModelInfo[]> {
   if (force || !modelCache.has(siteId)) {
-    const request = fetch(`/api/bim-models?siteId=${encodeURIComponent(siteId)}`, { cache: "no-store" })
+    const request = fetch(`/api/bim-models?siteId=${encodeURIComponent(siteId)}`, { cache: "no-store", headers: apiAuthHeaders() })
       .then(async (response) => {
         if (!response.ok) throw new Error("Could not list the BIM models.");
         const body: unknown = await response.json();

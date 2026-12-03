@@ -270,7 +270,7 @@ export const SAMPLE_EQUIPMENT: Equipment[] = [
     RoomCode: "GF-002",
     PrimaryTradeId: "TRADE-HVAC",
     BIM_GlobalId: "1BIM0001",
-    QRCodeUrl: "https://example.com/qr/0000000001",
+    QRCodeUrl: "cafm-qr:0000000001",
     CreatedAt: new Date().toISOString(),
   },
   {
@@ -297,7 +297,7 @@ export const SAMPLE_EQUIPMENT: Equipment[] = [
     RoomCode: "GF-003",
     PrimaryTradeId: "TRADE-ELEC",
     BIM_GlobalId: "1BIM0002",
-    QRCodeUrl: "https://example.com/qr/0000000002",
+    QRCodeUrl: "cafm-qr:0000000002",
     CreatedAt: new Date().toISOString(),
   },
   {
@@ -324,7 +324,7 @@ export const SAMPLE_EQUIPMENT: Equipment[] = [
     RoomCode: "GF-002",
     PrimaryTradeId: "TRADE-PLUMB",
     BIM_GlobalId: "1BIM0003",
-    QRCodeUrl: "https://example.com/qr/0000000003",
+    QRCodeUrl: "cafm-qr:0000000003",
     CreatedAt: new Date().toISOString(),
   },
   {
@@ -351,7 +351,7 @@ export const SAMPLE_EQUIPMENT: Equipment[] = [
     RoomCode: "F1-101",
     PrimaryTradeId: "TRADE-ELEC",
     BIM_GlobalId: "1BIM0004",
-    QRCodeUrl: "https://example.com/qr/0000000004",
+    QRCodeUrl: "cafm-qr:0000000004",
     CreatedAt: new Date().toISOString(),
   },
   {
@@ -378,7 +378,7 @@ export const SAMPLE_EQUIPMENT: Equipment[] = [
     RoomCode: "F1-101",
     PrimaryTradeId: "TRADE-HVAC",
     BIM_GlobalId: "1BIM0005",
-    QRCodeUrl: "https://example.com/qr/0000000005",
+    QRCodeUrl: "cafm-qr:0000000005",
     CreatedAt: new Date().toISOString(),
   },
 ];

@@ -3,6 +3,7 @@
 import { useCallback, useState } from "react";
 import type { Building, Equipment, Floor, Room, SiteId } from "@cafm/shared-schema";
 import { buildFastJobWR } from "@/lib/fj-factory";
+import { apiAuthHeaders } from "@/lib/api-auth";
 import { bimLinkKey, findMissingSyncItems, nextSequentialEquipmentCode, resolveBimManufacturer, suggestEquipmentCategory, suggestEquipmentTrade, type BimElement, type BimModelIndex } from "@/lib/ifc-cafm-bridge";
 import type { BimModelInfo } from "@/components/common/LocateInBim";
 import type { FastJobData } from "../FastJobModal";
@@ -52,7 +53,7 @@ export function useBimMutations({
   const patchMark = useCallback(async (element: BimElement, equipmentCode: string) => {
     const response = await fetch("/api/bim-models", {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      headers: apiAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ siteId: activeSiteId, buildingId, ifcGlobalId: element.globalId, expressId: element.expressId, equipmentCode }),
     });
     const body: unknown = await response.json().catch(() => null);
@@ -248,7 +249,7 @@ export function useBimMutations({
 
   const downloadIfc = async () => {
     try {
-      const response = await fetch(`/api/bim-models?siteId=${encodeURIComponent(activeSiteId)}&buildingId=${encodeURIComponent(buildingId)}&download=1&rawIfc=1`, { cache: "no-store" });
+      const response = await fetch(`/api/bim-models?siteId=${encodeURIComponent(activeSiteId)}&buildingId=${encodeURIComponent(buildingId)}&download=1&rawIfc=1`, { cache: "no-store", headers: apiAuthHeaders() });
       if (!response.ok) throw new Error("The download failed.");
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);

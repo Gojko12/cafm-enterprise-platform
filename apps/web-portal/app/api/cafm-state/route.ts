@@ -1,4 +1,5 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { allowDemoReset, authorizeSyncRequest } from "@/lib/server-auth";
 import { constants } from "node:fs";
 import { access, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import os from "node:os";
@@ -25,7 +26,8 @@ import { resolveGovernanceActor } from "@/lib/governance-actor";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const allowedOrigins = new Set(["http://localhost:3000", "http://localhost:3001"]);
+const allowedOrigins = new Set(["http://localhost:3000", "http://localhost:3001",
+  ...(process.env.CAFM_ALLOWED_ORIGINS ?? "").split(",").map((value) => value.trim()).filter(Boolean)]);
 function allowedOrigin(request: Request, origin: string) {
   if (allowedOrigins.has(origin)) return true;
   let host: URL;
@@ -34,7 +36,7 @@ function allowedOrigin(request: Request, origin: string) {
   const own = [new URL(request.url).host, request.headers.get("host"), forwarded].filter(Boolean);
   if (own.includes(host.host)) return true;
   const name = host.hostname;
-  return name === "localhost" || name === "127.0.0.1" || name.endsWith(".onrender.com") || name.endsWith(".vercel.app");
+  return name === "localhost" || name === "127.0.0.1";
 }
 function cors(request: Request) {
   const origin = request.headers.get("origin");
@@ -364,15 +366,6 @@ function validateSite(state: z.infer<typeof stateSchema>, site: string): string 
   return null;
 }
 
-function authorize(request: Request) {
-  const expected = process.env.CAFM_SYNC_TOKEN || process.env.CAFM_API_TOKEN;
-  if (!expected) return true;
-  if (expected.length < 32) return false;
-  const provided = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
-  const a = Buffer.from(expected);
-  const b = Buffer.from(provided);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
 
 async function backend(): Promise<Backend> {
   const url = process.env.SUPABASE_URL;
@@ -492,7 +485,7 @@ export async function OPTIONS(request: Request) {
 
 export async function GET(request: Request) {
   const site = scope(request);
-  if (!authorize(request)) return reply(request, { error: "Local demo sync is disabled or the token is invalid." }, 401);
+  if (!authorizeSyncRequest(request)) return reply(request, { error: "The CAFM sync API requires a valid token (CAFM_SYNC_TOKEN)." }, 401);
   try {
     const storage = await backend();
     // V94 fast path: an idle client that offers its current revision gets the tiny
@@ -536,7 +529,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   const site = scope(request);
-  if (!authorize(request)) return reply(request, { error: "Local demo sync is disabled or the token is invalid." }, 401);
+  if (!authorizeSyncRequest(request)) return reply(request, { error: "The CAFM sync API requires a valid token (CAFM_SYNC_TOKEN)." }, 401);
   let releaseLock: (() => Promise<void>) | undefined;
   let temporary: string | undefined;
   try {
@@ -579,6 +572,8 @@ export async function POST(request: Request) {
     const duplicate = parsed.data.state.workRequests.find((wr) => typeof wr.OriginatingWR_ID === "string" && !existing.has(wr.WR_ID) && otherIds.has(wr.WR_ID));
     if (duplicate) return reply(request, { error: `Follow-up work request ID ${String(duplicate.WR_ID)} is already in use at another site.` }, 409);
     const forceReset = new URL(request.url).searchParams.get("reset") === "1" || (json as { forceReset?: unknown } | null)?.forceReset === true;
+    // V103 (Section 153): the seed-overwriting demo reset is off by default on the server.
+    if (forceReset && !allowDemoReset()) return reply(request, { error: "Demo reset is disabled on this server (CAFM_ALLOW_DEMO_RESET)." }, 403);
     if (forceReset) {
       const otherStates = Object.entries(database.sites).filter(([id]) => id !== site).map(([, entry]) => entry.state);
       parsed.data.state = uniquePmsOrdersAcrossSites([...otherStates, parsed.data.state]).at(-1)!;

@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { Box, Loader2, Upload, X } from "lucide-react";
 import type { Building } from "@cafm/shared-schema";
+import { apiAuthHeaders } from "@/lib/api-auth";
 import { gunzipBytes, gzipBytes, loadBimModel, type BimSpace } from "@/lib/ifc-cafm-bridge";
 
 // ---------------------------------------------------------------------------
@@ -84,7 +85,7 @@ export function UploadIfcModal({ siteId, buildings, onClose, onImported }: {
       form.set("siteId", siteId);
       form.set("buildingId", buildingId);
       form.set("file", new Blob([payload as BlobPart], { type: gz ? "application/gzip" : "application/x-step" }), gz ? `${buildingId}.ifc.gz` : `${buildingId}.ifc`);
-      const response = await fetch("/api/bim-models", { method: "POST", body: form });
+      const response = await fetch("/api/bim-models", { method: "POST", headers: apiAuthHeaders(), body: form });
       const body: unknown = await response.json().catch(() => null);
       if (!response.ok) {
         throw new Error(body && typeof body === "object" && "error" in body ? String(body.error) : "The upload failed.");

@@ -23,6 +23,7 @@
 import * as THREE from "three";
 import * as WebIFC from "web-ifc";
 import type { Equipment } from "@cafm/shared-schema";
+import { apiAuthHeaders } from "./api-auth";
 import type { BimElementLink } from "./cafm-data";
 import { SHELL_TYPES, ASSIGNABLE_TYPES, PASSIVE_DISTRIBUTION_TYPES, OUTLIER_DISTANCE_M, MEP_CATEGORY_HINTS, PROXY_EQUIPMENT_NAME, vectorToArray, text, numeric, lengthUnitScale, collectElementProperties, collectSpatialContainment, collectAggregates, pointInBox, pointInBoxXZ } from "./bim/ifc-classification";
 export { suggestEquipmentCategory, suggestEquipmentTrade, classifyFunctionalGroup, classifyDiscipline, resolveBimManufacturer, FUNCTIONAL_GROUPS } from "./bim/ifc-classification";
@@ -687,7 +688,7 @@ export async function fetchIfcBuffer(
   onProgress?.("Downloading BIM archive…");
   const base = `/api/bim-models?siteId=${encodeURIComponent(siteId)}&buildingId=${encodeURIComponent(buildingId)}&download=1`;
   const canInflate = typeof DecompressionStream !== "undefined";
-  const response = await fetch(canInflate ? base : `${base}&gunzip=1`, { cache: "no-store" });
+  const response = await fetch(canInflate ? base : `${base}&gunzip=1`, { cache: "no-store", headers: apiAuthHeaders() });
   if (!response.ok) throw new Error(`Could not download the .ifc model for ${buildingId}.`);
   const buffer = await response.arrayBuffer();
   const bytes = new Uint8Array(buffer);

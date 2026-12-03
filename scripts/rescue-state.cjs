@@ -22,6 +22,10 @@ const https = require("node:https");
 
 const API = "https://cafm-enterprise-platform.onrender.com/api/cafm-state";
 const SITE = "02-ESOC";
+// V103 (Section 153): the state API requires a Bearer token once CAFM_SYNC_TOKEN
+// is set on the server. Set it here in the environment (or edit this line).
+const TOKEN = process.env.CAFM_SYNC_TOKEN || "";
+function authHeaders() { return TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {}; }
 const SUSPICIOUS = 64; // every legitimate targetKey is far shorter than this
 const MAX_CODE = 64; // longest acceptable equipment/location code
 
@@ -319,14 +323,14 @@ function saveState(revision, stateToSave) {
   const payload = JSON.stringify({ revision, forceReset: true, state: stateToSave });
   return httpJson(`${API}?siteId=${SITE}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-CAFM-Site-Id": SITE, "X-CAFM-Person": "Rescue Script" },
+    headers: { "Content-Type": "application/json", "X-CAFM-Site-Id": SITE, "X-CAFM-Person": "Rescue Script", ...authHeaders() },
     body: payload,
   });
 }
 
 async function main() {
   console.log("downloading current server state as a backup ...");
-  const before = await httpJson(`${API}?siteId=${SITE}`);
+  const before = await httpJson(`${API}?siteId=${SITE}`, { headers: authHeaders() });
   if (before.status !== 200) throw new Error(`Server GET failed: ${before.status} ${before.body.slice(0, 300)}`);
   fs.writeFileSync(path.join(dir, `${SITE}-server-backup.json`), before.body);
   const server = JSON.parse(before.body);
@@ -362,12 +366,12 @@ async function main() {
     }
     console.log("revision conflict, fetching the fresh revision and retrying in 3 s ...");
     await new Promise((resolve) => setTimeout(resolve, 3000));
-    const fresh = await httpJson(`${API}?siteId=${SITE}`);
+    const fresh = await httpJson(`${API}?siteId=${SITE}`, { headers: authHeaders() });
     if (fresh.status === 200) revision = JSON.parse(fresh.body).revision;
   }
 
   console.log("verifying ...");
-  const after = await httpJson(`${API}?siteId=${SITE}`);
+  const after = await httpJson(`${API}?siteId=${SITE}`, { headers: authHeaders() });
   const verified = JSON.parse(after.body);
   const hasTestBuilding = (verified.state.buildings ?? []).some((b) => b.bl_id === "02-Z");
   console.log(`revision on server: ${verified.revision}`);
