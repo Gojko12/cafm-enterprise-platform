@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { authorizeSyncRequest } from "@/lib/server-auth";
+import { resolveObjectStorage } from "@/lib/server/object-storage";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -29,29 +30,9 @@ function sanitizeName(value: string): string {
   return value.trim().replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "plan";
 }
 
-async function ensureBucket(url: string, key: string) {
-  // V86 (Section 136): bucket creation used the PostgREST endpoint
-  // /rest/v1/storage.buckets, which this Supabase project does not expose,
-  // so the first real plan upload failed with HTTP 404. Creation now goes
-  // through the documented Storage API /storage/v1/bucket: check first,
-  // create when missing, tolerate an already-existing bucket, and give a
-  // clear hint when the configured key may not create buckets.
-  const headers = { "apikey": key, "Authorization": `Bearer ${key}` };
-  const existing = await fetch(`${url}/storage/v1/bucket/cad-plans`, { headers });
-  if (existing.ok) return;
-  const created = await fetch(`${url}/storage/v1/bucket`, {
-    method: "POST",
-    headers: { ...headers, "Content-Type": "application/json" },
-    body: JSON.stringify({ id: "cad-plans", name: "cad-plans", public: true, file_size_limit: MAX_UPLOAD_BYTES }),
-  });
-  if (created.ok) return;
-  const detail = await created.text().catch(() => "");
-  if (/already exists|duplicate/i.test(detail)) return;
-  if (created.status === 401 || created.status === 403) {
-    throw new Error(`The Supabase key configured on the server may not create the cad-plans bucket (HTTP ${created.status}). Set SUPABASE_SERVICE_ROLE_KEY in the hosting environment. ${detail.slice(0, 120)}`);
-  }
-  throw new Error(`Could not create the cad-plans bucket (HTTP ${created.status}). ${detail.slice(0, 200)}`);
-}
+// V106 (Section 156): the bucket bootstrap and the object upload now live in
+// lib/server/object-storage.ts (the WP-3 object-storage seam); this route keeps
+// the same checks, responses and error texts as before.
 
 export async function POST(request: NextRequest) {
   const url = process.env.SUPABASE_URL;
@@ -99,31 +80,24 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  const storage = resolveObjectStorage();
+  if (storage.kind !== "supabase") return reply({ error: "Server storage is not configured (SUPABASE_URL missing)." }, 500);
   try {
-    await ensureBucket(url, key);
+    await storage.ensure();
   } catch (error) {
     return reply({ error: error instanceof Error ? error.message : "Storage bucket check failed." }, 500);
   }
 
   const objectPath = `${parsed.data.siteId}/${parsed.data.buildingId}__${sanitizeName(parsed.data.levelName)}__${randomUUID()}.${extension}`;
-  const upload = await fetch(`${url}/storage/v1/object/cad-plans/${objectPath}`, {
-    method: "POST",
-    headers: {
-      "apikey": key,
-      "Authorization": `Bearer ${key}`,
-      "Content-Type": "application/octet-stream",
-      "x-upsert": "false",
-    },
-    body: bytes,
-  });
-  if (!upload.ok) {
-    const detail = await upload.text().catch(() => "");
-    return reply({ error: `The upload to storage failed (HTTP ${upload.status}). ${detail.slice(0, 200)}` }, 502);
+  try {
+    await storage.put(objectPath, bytes, "application/octet-stream");
+  } catch (error) {
+    return reply({ error: error instanceof Error ? error.message : "The upload to storage failed." }, 502);
   }
 
   return reply({
     storagePath: objectPath,
-    publicUrl: `${url}/storage/v1/object/public/cad-plans/${objectPath}`,
+    publicUrl: storage.publicUrl(objectPath),
     sizeBytes: bytes.length,
     format,
     fileName: file.name,

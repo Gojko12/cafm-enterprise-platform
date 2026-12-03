@@ -500,4 +500,16 @@
 // (same requests, same error strings, same file semantics); route.ts shrinks
 // 657 -> 558 lines. The Monday sync-parse fix moves to V106.
 // MASTER_SPEC Section 155.
-export const PLATFORM_VERSION = "V105";
+
+// V106 (Section 156) ESA-preparation WP-3, phase 2a: the object-storage seam.
+// New server-only lib/server/object-storage.ts: ObjectStorage interface
+// (ensure/put/get/delete/publicUrl) with SupabaseStorageAdapter (the current
+// public-read cad-plans bucket, behavior identical to the inline route code)
+// and LocalFileStorageAdapter (private-by-default files under .data/files,
+// no public URL; reads will stream through the authorized /api/files route in
+// phase 2b). The cad-plans route uploads through the adapter now; its
+// responses, checks and error texts are unchanged. Phase 2b switches the
+// clients to /api/files, retires public URLs and wires BIM storage through the
+// same seam. The Monday sync-parse fix moves to V107.
+// MASTER_SPEC Section 156.
+export const PLATFORM_VERSION = "V106";

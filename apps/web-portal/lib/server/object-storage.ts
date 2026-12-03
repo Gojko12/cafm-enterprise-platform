@@ -1,0 +1,108 @@
+// V106 (Section 156): WP-3 phase 2a of the ESA-preparation program: the
+// object-storage seam. File bytes (CAD drawings today, BIM models in phase 2b)
+// move behind an ObjectStorage interface so the storage backend becomes a
+// one-file switch: SupabaseStorageAdapter (the current Supabase Storage
+// bucket, behavior identical to the inline route code it replaces) or
+// LocalFileStorageAdapter (private-by-default files on a volume; no public
+// URL exists, reads stream through the authorized /api/files route in phase
+// 2b - which closes the public-bucket finding from the readiness report).
+// Records keep internal storage paths; provider public URLs are a
+// transitional 2a compatibility surface and disappear in 2b.
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+export interface ObjectStorage {
+  readonly kind: "supabase" | "local";
+  /** Idempotently makes the backing store ready (Supabase: ensures the bucket exists). */
+  ensure(): Promise<void>;
+  /** Stores bytes under an internal storage path; throws a user-facing error message on failure. */
+  put(storagePath: string, bytes: Uint8Array<ArrayBuffer>, contentType: string): Promise<void>;
+  /** Reads bytes back, or null when the object does not exist (phase 2b: the /api/files route). */
+  get(storagePath: string): Promise<Uint8Array | null>;
+  /** Removes the object; a missing object is not an error. */
+  delete(storagePath: string): Promise<void>;
+  /** Transitional 2a compatibility: the direct read URL (Supabase only; local storage is private-by-default). */
+  publicUrl(storagePath: string): string;
+}
+
+class SupabaseStorageAdapter implements ObjectStorage {
+  readonly kind = "supabase" as const;
+  constructor(private readonly url: string, private readonly key: string, private readonly bucket: string, private readonly fileSizeLimit: number) {}
+  async ensure() {
+    // V86 (Section 136): bucket creation goes through the documented Storage API
+    // /storage/v1/bucket: check first, create when missing, tolerate an
+    // already-existing bucket, and give a clear hint when the configured key
+    // may not create buckets.
+    const headers = { apikey: this.key, Authorization: `Bearer ${this.key}` };
+    const existing = await fetch(`${this.url}/storage/v1/bucket/${this.bucket}`, { headers });
+    if (existing.ok) return;
+    const created = await fetch(`${this.url}/storage/v1/bucket`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ id: this.bucket, name: this.bucket, public: true, file_size_limit: this.fileSizeLimit }),
+    });
+    if (created.ok) return;
+    const detail = await created.text().catch(() => "");
+    if (/already exists|duplicate/i.test(detail)) return;
+    if (created.status === 401 || created.status === 403) {
+      throw new Error(`The Supabase key configured on the server may not create the ${this.bucket} bucket (HTTP ${created.status}). Set SUPABASE_SERVICE_ROLE_KEY in the hosting environment. ${detail.slice(0, 120)}`);
+    }
+    throw new Error(`Could not create the ${this.bucket} bucket (HTTP ${created.status}). ${detail.slice(0, 200)}`);
+  }
+  async put(storagePath: string, bytes: Uint8Array<ArrayBuffer>, contentType: string) {
+    const upload = await fetch(`${this.url}/storage/v1/object/${this.bucket}/${storagePath}`, {
+      method: "POST",
+      headers: { apikey: this.key, Authorization: `Bearer ${this.key}`, "Content-Type": contentType, "x-upsert": "false" },
+      body: bytes,
+    });
+    if (!upload.ok) {
+      const detail = await upload.text().catch(() => "");
+      throw new Error(`The upload to storage failed (HTTP ${upload.status}). ${detail.slice(0, 200)}`);
+    }
+  }
+  async get(storagePath: string) {
+    const response = await fetch(`${this.url}/storage/v1/object/${this.bucket}/${storagePath}`, { headers: { apikey: this.key, Authorization: `Bearer ${this.key}` } });
+    if (!response.ok) return null;
+    return new Uint8Array(await response.arrayBuffer());
+  }
+  async delete(storagePath: string) {
+    await fetch(`${this.url}/storage/v1/object/${this.bucket}/${storagePath}`, { method: "DELETE", headers: { apikey: this.key, Authorization: `Bearer ${this.key}` } });
+  }
+  publicUrl(storagePath: string) {
+    return `${this.url}/storage/v1/object/public/${this.bucket}/${storagePath}`;
+  }
+}
+
+// Private-by-default: bytes live in .data/files (a Docker volume in WP-4), no public
+// URL exists, and reads stream through the authorized /api/files route (phase 2b).
+class LocalFileStorageAdapter implements ObjectStorage {
+  readonly kind = "local" as const;
+  private readonly root = path.join(process.cwd(), ".data", "files");
+  private resolve(storagePath: string) {
+    const full = path.join(this.root, path.normalize(storagePath));
+    if (full !== this.root && !full.startsWith(this.root + path.sep)) throw new Error("Invalid storage path.");
+    return full;
+  }
+  async ensure() { await mkdir(this.root, { recursive: true }); }
+  async put(storagePath: string, bytes: Uint8Array<ArrayBuffer>) {
+    const file = this.resolve(storagePath);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, bytes, { flag: "wx" });
+  }
+  async get(storagePath: string) {
+    try { return new Uint8Array(await readFile(this.resolve(storagePath))); }
+    catch (error) { if (error instanceof Error && "code" in error && error.code === "ENOENT") return null; throw error; }
+  }
+  async delete(storagePath: string) {
+    try { await unlink(this.resolve(storagePath)); }
+    catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
+  }
+  publicUrl(): string { throw new Error("Local file storage is private-by-default; serve files through the authorized /api/files route (WP-3 phase 2b)."); }
+}
+
+export function resolveObjectStorage(): ObjectStorage {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
+  if (url && key) return new SupabaseStorageAdapter(url.replace(/\/+$/, ""), key, "cad-plans", 25 * 1024 * 1024);
+  return new LocalFileStorageAdapter();
+}
