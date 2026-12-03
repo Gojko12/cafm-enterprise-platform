@@ -1,4 +1,25 @@
 // Bump this on every platform release, in the same rhythm as apps/mobile-app/src/version.ts.
+// V102 (Section 152) Educational mode, phase 1 (web only): a Learn toggle in the top
+// bar switches on per-view hint banners ("what you are seeing", dismissable per view),
+// a floating Ask / Suggest panel that stores a question or idea with the view link
+// and an optional client-compressed screenshot (max 800px JPEG, capped 120 KB, lists
+// capped at 20 entries, screenshots older than 14 days stripped on append), and an
+// admin page /admin/edu-feedback (site admins / superadmins) to read, answer and
+// triage both lists. Storage: two new state kinds eduQuestions / eduIdeas, saved
+// through the generic cafm_blocks_store path (no SQL; the splatShowcases precedent),
+// accepted by the strict stateSchema as loose records; the mobile schema is
+// passthrough and unaffected. Files: lib/education.ts, components/common/Education.tsx,
+// app/admin/edu-feedback/page.tsx, MainLayout wiring, cafm-data types, route schema +2
+// lines (route.ts now exactly at its 665-line cap). MASTER_SPEC Section 152.
+//
+// V101 (Section 151) Per-room BIM membership in the Room Registry (web only): the
+// new "Check rooms against model" button fetches each bundled .ifc.gz, unpacks it
+// with the browser DecompressionStream and collects the quoted strings of every
+// IFCSPACE line (no web-ifc WASM); rooms of model-covered buildings then show an
+// honest "in model" / "not in model" chip instead of the per-building BIM chip,
+// the wizard inventory states membership, and the header shows which buildings
+// were scanned. MASTER_SPEC Section 151. Mobile unchanged (stays V38).
+
 // V100 (Section 150) Room Registry integrity view + decommission wizard (web only):
 // new /admin/room-registry page lists every room with geometry / CAD / BIM coverage
 // chips plus content counts, integrity tabs (No plan geometry, No BIM model, No CAD
@@ -445,4 +466,4 @@
 
 // V83 (Section 133) CAD plans: upload DXF/PDF/PNG/JPG drawings per floor,
 // draw them under the room overlays, align tool, Supabase Storage bucket.
-export const PLATFORM_VERSION = "V100";
+export const PLATFORM_VERSION = "V102";

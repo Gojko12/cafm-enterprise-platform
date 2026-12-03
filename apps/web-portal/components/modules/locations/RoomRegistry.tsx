@@ -46,6 +46,27 @@ const roomKeyOf = (room: Pick<Room, "bl_id" | "LevelName" | "RoomCode">) => keyO
 const isOpen = (wr: BaseWorkRequest) => !TERMINAL_PERCENTAGES.includes(wr.Percentage);
 const locationLabel = (bl: string, level: string, code: string) => `${bl} / ${level} / ${code}`;
 const isBimSourced = (item: Equipment) => !!(item.bimGlobalId || item.BIM_GlobalId);
+// V101 (Section 151): honest per-room BIM membership. Fetches the bundled .ifc.gz,
+// unpacks it with the browser-native DecompressionStream and collects the quoted
+// strings of every IFCSPACE line (Name / Description / LongName / ObjectType);
+// a room counts as "in model" when its code appears among them. No web-ifc WASM.
+const fetchIfcSpaceCodes = async (bl: string): Promise<string[]> => {
+  const res = await fetch(`/bim/${encodeURIComponent(bl)}.ifc.gz`);
+  if (!res.ok) throw new Error(`No bundled model for ${bl}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (typeof DecompressionStream === "undefined") throw new Error("This browser cannot unpack the model file.");
+  const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const text = await new Response(stream).text();
+  const codes = new Set<string>();
+  for (const line of text.split("\n")) {
+    if (!line.includes("IFCSPACE(")) continue;
+    for (const match of line.matchAll(/'([^']*)'/g)) {
+      const value = match[1].trim();
+      if (value && value.length <= 64 && /^[\x21-\x7E]+$/.test(value)) codes.add(value);
+    }
+  }
+  return [...codes];
+};
 const chip = (text: string, tone: "ok" | "warn" | "bad" | "muted") => (
   <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${tone === "ok" ? "bg-emerald-100 text-emerald-800" : tone === "warn" ? "bg-amber-100 text-amber-800" : tone === "bad" ? "bg-rose-100 text-rose-800" : "bg-slate-200 text-slate-600"}`}>{text}</span>
 );
@@ -65,6 +86,8 @@ export function RoomRegistry() {
   const [step, setStep] = useState<Step>("inventory");
   const [options, setOptions] = useState<Options>(DEFAULT_OPTIONS);
   const [bimCovered, setBimCovered] = useState<Record<string, boolean>>({});
+  const [modelCodes, setModelCodes] = useState<Record<string, string[]>>({});
+  const [scanning, setScanning] = useState(false);
   const [danglingChoice, setDanglingChoice] = useState<Record<string, { action: "leave" | "move" | "delete"; targetKey?: string }>>({});
 
   const siteRooms = useMemo(() => data.rooms.filter((room) => room.SiteId === activeSiteId), [data.rooms, activeSiteId]);
@@ -83,6 +106,21 @@ export function RoomRegistry() {
     })();
     return () => { cancelled = true; };
   }, [buildings]);
+
+  // V101 (Section 151): unpack every bundled model of this site once per click and
+  // keep the IfcSpace code list per building in local state.
+  const scanModelRooms = async () => {
+    const targets = buildings.filter((bl) => bimCovered[bl] === true);
+    if (targets.length === 0 || scanning) return;
+    setScanning(true);
+    const next: Record<string, string[]> = {};
+    await Promise.all(targets.map(async (bl) => {
+      try { next[bl] = await fetchIfcSpaceCodes(bl); }
+      catch { next[bl] = []; }
+    }));
+    setModelCodes((prev) => ({ ...prev, ...next }));
+    setScanning(false);
+  };
 
   const hasActiveCadPlan = (room: Room) => !!data.cadPlans?.some((plan) =>
     plan.siteId === activeSiteId && plan.buildingId === room.bl_id && plan.levelName === room.LevelName && plan.status === "active");
@@ -198,8 +236,20 @@ export function RoomRegistry() {
           <h1 className="flex items-center gap-2 text-lg font-bold"><DoorClosed className="h-5 w-5" /> Room Registry</h1>
           <p className="text-xs text-slate-500">Integrity of the room inventory for site {activeSiteId}. BIM coverage checks bundled models only; runtime-uploaded models are not detected.</p>
         </div>
-        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search room, name, building, floor" className="w-64 rounded border px-2 py-1 text-xs" aria-label="Search rooms" />
+        <div className="flex items-center gap-2">
+          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search room, name, building, floor" className="w-64 rounded border px-2 py-1 text-xs" aria-label="Search rooms" />
+          {buildings.some((bl) => bimCovered[bl] === true) && (
+            <button type="button" onClick={scanModelRooms} disabled={scanning}
+              title="Unpacks the bundled models of this site and marks each room as being in the model or not (the honest per-room check; the chip alone only says whether the building has a model file)."
+              className="rounded border px-3 py-1 text-xs font-semibold disabled:opacity-40">
+              {scanning ? "Checking models..." : Object.keys(modelCodes).length > 0 ? "Re-check rooms against model" : "Check rooms against model"}
+            </button>
+          )}
+        </div>
       </div>
+      {Object.keys(modelCodes).length > 0 && (
+        <p className="text-[11px] text-slate-500">Model room check loaded for: {Object.keys(modelCodes).join(", ")}. Rooms of those buildings now show an "in model" or "not in model" chip.</p>
+      )}
       <div className="flex flex-wrap gap-1 border-b pb-1">
         {tabs.map((entry) => (
           <button key={entry.id} onClick={() => setTab(entry.id)}
@@ -262,7 +312,9 @@ export function RoomRegistry() {
                     <td className={td}>{room.Polygon ? chip(room.PolygonSource ?? "geometry", "ok") : chip("no geometry", "bad")}</td>
                     <td className={td}>
                       {hasActiveCadPlan(room) ? chip("CAD plan", "ok") : chip("no CAD", "warn")}&nbsp;
-                      {bimCovered[room.bl_id] === false ? chip("no BIM", "warn") : bimCovered[room.bl_id] === true ? chip("BIM", "ok") : chip("BIM check", "muted")}
+                      {modelCodes[room.bl_id]
+                        ? (modelCodes[room.bl_id].includes(room.RoomCode) ? chip("in model", "ok") : chip("not in model", "bad"))
+                        : bimCovered[room.bl_id] === false ? chip("no BIM", "warn") : bimCovered[room.bl_id] === true ? chip("BIM", "ok") : chip("BIM check", "muted")}
                     </td>
                     <td className={td}>{stats.equipment.length} eq, {stats.desks.length} desks, {stats.openWr.length} open WR, {stats.completedWr} closed WR, {stats.schedules.length} PM{stats.freezes > 0 ? `, ${stats.freezes} freeze${stats.freezes > 1 ? "s" : ""}` : ""}</td>
                     <td className={td}>
@@ -288,7 +340,7 @@ export function RoomRegistry() {
                   <p className="font-semibold">Step 1 of 3: everything that references this room</p>
                   <section className="rounded border p-2">
                     <h3 className="mb-1 flex items-center gap-1 font-semibold"><MapIcon className="h-3.5 w-3.5" /> The room itself</h3>
-                    <p>Geometry: {wizardRoom.Polygon ? `${wizardRoom.PolygonSource ?? "source"} polygon` : "none"}. {hasActiveCadPlan(wizardRoom) ? "An active CAD plan covers its floor." : "No active CAD plan covers its floor."} {bimCovered[wizardRoom.bl_id] === true ? "A bundled BIM model covers its building." : "No bundled BIM model detected for its building."}</p>
+                    <p>Geometry: {wizardRoom.Polygon ? `${wizardRoom.PolygonSource ?? "source"} polygon` : "none"}. {hasActiveCadPlan(wizardRoom) ? "An active CAD plan covers its floor." : "No active CAD plan covers its floor."} {bimCovered[wizardRoom.bl_id] === true ? "A bundled BIM model covers its building." : "No bundled BIM model detected for its building."}{modelCodes[wizardRoom.bl_id] ? (modelCodes[wizardRoom.bl_id].includes(wizardRoom.RoomCode) ? " The room exists in the bundled model." : " The room does NOT exist in the bundled model.") : ""}</p>
                   </section>
                   <section className="rounded border p-2">
                     <h3 className="mb-1 flex items-center gap-1 font-semibold"><Wrench className="h-3.5 w-3.5" /> Equipment ({wizardStats.equipment.length})</h3>

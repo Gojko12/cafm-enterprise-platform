@@ -3,7 +3,7 @@
 import React from "react";
 import {
   Armchair, ArrowLeftRight, BarChart3, Box, Building, Calendar, CalendarClock,
-  ChevronsLeft, ChevronsRight, ClipboardCheck, Cog, DoorClosed, Gauge, Globe, Home,
+  ChevronsLeft, ChevronsRight, ClipboardCheck, Cog, DoorClosed, Gauge, Globe, GraduationCap, Home,
   Hourglass, Map, Radio, Repeat, Satellite, ScrollText, ShieldCheck, Users, Zap
 } from "lucide-react";
 import Link from "next/link";
@@ -16,6 +16,7 @@ import { useActiveUserPermissions, useCafmStore } from "@/lib/cafm-store";
 import type { SiteRoleAssignment } from "@cafm/shared-schema";
 import { PhoneShare } from "@/components/common/PhoneShare";
 import { GlobalSearch } from "@/components/modules/GlobalSearch";
+import { EduAskFab, EduHintBanner, EduModeToggle } from "@/components/common/Education";
 import { PLATFORM_VERSION } from "@/lib/platform-version";
 
 const NAV_ITEMS = [
@@ -42,6 +43,7 @@ const NAV_ITEMS = [
     { href: "/analytics", label: "Analytics", icon: BarChart3 },
     { href: "/admin/rbac", label: "People & Permissions", icon: Users },
     { href: "/admin/room-registry", label: "Room Registry", icon: DoorClosed },
+    { href: "/admin/edu-feedback", label: "Educational Feedback", icon: GraduationCap },
     { href: "/sla-settings", label: "SLA Settings", icon: Gauge },
     { href: "/change-log", label: "Change Log", icon: ScrollText },
   ]},
@@ -242,7 +244,7 @@ export function TopBar() {
         {/* Global search across the whole platform (press "/" to focus) */}
         <GlobalSearch />
       </div>
-      <div className="flex items-center gap-2"><a href="/mobile/" className="rounded bg-blue-700 px-3 py-2 text-sm font-semibold text-white">📱 Open Mobile App</a><button onClick={() => setShareOpen(true)} className="rounded border px-3 py-2 text-sm">QR / Share</button></div>
+      <div className="flex items-center gap-2"><EduModeToggle /><a href="/mobile/" className="rounded bg-blue-700 px-3 py-2 text-sm font-semibold text-white">📱 Open Mobile App</a><button onClick={() => setShareOpen(true)} className="rounded border px-3 py-2 text-sm">QR / Share</button></div>
       {shareOpen && <PhoneShare initialUrl={mobileUrl} onClose={() => setShareOpen(false)} />}
     </div>
   );
@@ -283,9 +285,11 @@ export function MainLayout({ children }: { children: React.ReactNode }) {
         <TopBar />
         <LocationContextBar />
         <main className="flex-1 overflow-auto">
+          <EduHintBanner />
           {children}
         </main>
       </div>
+      <EduAskFab />
     </div>
   );
 }

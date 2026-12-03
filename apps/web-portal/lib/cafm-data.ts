@@ -2,6 +2,7 @@ import type { BaseWorkRequest, Building, CraftpersonAbsence, CraftpersonShift, E
 import type { AuditCampaign, AuditFinding, AuditInspection, AuditSettings, AuditTemplate, AuditImport } from "./audit-assurance-types";
 import type { AuditAssurance } from "./equipment-inspection";
 import type { SuppressedPmOccurrence, BlueprintAuditEntry, SiteStakeholderTeam, SiteCoordinationRequirement, PmCoordinationRecord, SiteSlaConfig, CifmPerson, ChangeLogEntry, ChangeLogSettings, SplatShowcase } from "@cafm/shared-schema";
+import type { EduIdea, EduQuestion } from "./education";
 
 type AssignmentRole = "ESA_TM" | "ESA_CCM" | "TRADE_TM" | "TRADE_CM" | "ESA_TO" | "ESA_LJM" | "ESA_DO" | "ESA_IM";
 export interface TradeRoleMapping {
@@ -114,6 +115,9 @@ export interface DemoData {
   siteSlaConfig?: SiteSlaConfig;
   cifmPeople?: CifmPerson[];
   onboardingRequests?: import("@cafm/shared-schema").OnboardingRequest[];
+  /** V102 (Section 152): educational-mode feedback, saved through the generic store path. */
+  eduQuestions?: EduQuestion[];
+  eduIdeas?: EduIdea[];
   fjNotifications?: { id: string; wrId: string; recipient: string; createdAt: string; kind: "FJ_DISSATISFACTION"; message: string; read?: boolean }[];
   /** V59 (Section 109): optional audit trail of applied location renames, oldest-first, capped at 100 entries. */
   locationRenameLog?: LocationRenameLogEntry[];
