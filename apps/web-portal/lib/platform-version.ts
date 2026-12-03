@@ -477,4 +477,16 @@
 // NEXT_PUBLIC_CAFM_ENABLE_SPLAT, example.com QR placeholders internalized,
 // QRCodeUrl schema relaxed from URL to plain string.
 // MASTER_SPEC Section 153.
-export const PLATFORM_VERSION = "V103";
+
+// V104 (Section 154) ESA-preparation WP-2, phase 1: server-authoritative
+// actor context behind a pluggable auth adapter (new lib/server/actor.ts:
+// ActorContext + AuthAdapter + DevTokenAuthAdapter; the future OIDC adapter
+// for ESA implements the same interface, no ESA claims invented now). Write
+// actors are resolved against the site's own user registry server-side;
+// unverified actors are logged (observe mode) until CAFM_STRICT_ACTOR=1
+// turns on 403 rejection; modified_by is stamped from the verified actor
+// instead of the self-asserted X-CAFM-Person header; read-side claims are
+// observe-logged while GET stays token-gated so token-only scripts keep
+// working. The Monday sync-parse fix moves to V105.
+// MASTER_SPEC Section 154.
+export const PLATFORM_VERSION = "V104";

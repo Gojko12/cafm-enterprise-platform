@@ -15,7 +15,9 @@ const crypto = require("node:crypto");
 
 const API = "https://cafm-enterprise-platform.onrender.com/api/cafm-state";
 const SITES = ["01-ESTEC", "02-ESOC", "03-HQ", "04-ESRIN", "05-ESAC"];
-const token = process.env.CAFM_SYNC_TOKEN || process.argv[2] || "";
+const token = (process.env.CAFM_SYNC_TOKEN || process.argv[2] || "").trim();
+if (token) console.log(`token: provided, ${token.length} chars (trimmed)`);
+if (!token) console.warn("token: NOT provided; the live API requires one since V103 (set CAFM_SYNC_TOKEN or pass it as an argument).");
 
 function httpJson(url, options = {}) {
   return new Promise((resolve, reject) => {
@@ -58,5 +60,10 @@ fs.mkdirSync(outDir, { recursive: true });
   }
   fs.writeFileSync(path.join(outDir, "MANIFEST.txt"), manifest.join("\r\n") + "\r\n");
   console.log(`\nbackup folder: ${outDir}`);
-  if (failed) { console.error("At least one site failed; do NOT deploy until every site is backed up."); process.exit(1); }
+  if (failed) {
+    console.error("At least one site failed; do NOT deploy until every site is backed up.");
+    if (!token) console.error("No token was set. Since V103 the live API requires one: $env:CAFM_SYNC_TOKEN = \"<token>\" (PowerShell) or pass it as an argument. Use the same token as the Render environment.");
+    if (manifest.some((line) => line.includes("HTTP 401"))) console.error("The 401 failures mean the request had no valid CAFM_SYNC_TOKEN, not that the API is down.");
+    process.exit(1);
+  }
 })();

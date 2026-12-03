@@ -21,7 +21,7 @@ import { migrateFeatureMatrix } from "@/lib/feature-migration";
 import { migrateWorkRequestTargetKeys } from "@/lib/wr-target-repair";
 import { hasInvalidLockedOverrides, validateGovernance } from "@/lib/wr-governance";
 import { applySyncDelta } from "@/lib/sync-delta";
-import { resolveGovernanceActor } from "@/lib/governance-actor";
+import { observeReadActor, resolveRequestActor } from "@/lib/server/actor";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -506,6 +506,8 @@ export async function GET(request: Request) {
     }
     const { database } = await load(storage);
     const current = database.sites[site];
+    // V104 (Section 154): read-side observe logging; enforcement stays write-only so token-only scripts keep working.
+    observeReadActor(request, site, current?.state);
     // Stage C: an idle client that offers its known revision and is already current gets a
     // tiny `unchanged` envelope instead of re-downloading the full multi-megabyte state.
     const known = Number(request.headers.get("x-cafm-revision"));
@@ -591,13 +593,10 @@ export async function POST(request: Request) {
       if (changed) return reply(request, { error: `Blueprint ${changed.ChecklistCode} has a locked frequency. Create a new blueprint instead.` }, 400);
     }
     const merged = forceReset || !current ? parsed.data.state : mergeNewerWorkRequests(current.state, parsed.data.state);
-    const actorId = request.headers.get("X-CAFM-Actor-Id")?.trim() ?? "";
-    const localActor = current && resolveGovernanceActor(current.state, site, actorId);
-    const globalSuper = Object.entries(database.sites).map(([id, entry]) => resolveGovernanceActor(entry.state, id, actorId))
-      .find((actor) => actor?.roles.includes("SuperAdmin") && actor.id.toLowerCase() === actorId.toLowerCase() &&
-        (!localActor || localActor.id.toLowerCase() === actor.id.toLowerCase())) ?? undefined;
-    const globalActor = globalSuper && localActor
-      ? { ...localActor, roles: [...new Set([...localActor.roles, "SuperAdmin" as const])], isAdmin: true } : globalSuper;
+    // V104 (Section 154): the write actor is resolved server-side through the auth adapter; unverified actors are logged until CAFM_STRICT_ACTOR=1 rejects them.
+    const actor = resolveRequestActor(request, site, current?.state, database.sites);
+    if (actor.rejection) return reply(request, { error: actor.rejection, details: { site, actorId: actor.actorId } }, 403);
+    const { actorId, globalActor } = actor;
     if (current && !forceReset) {
       const violation = validateGovernance(current.state, merged, site, actorId, parsed.data.governanceProof, globalActor);
       if (violation) {
@@ -605,7 +604,7 @@ export async function POST(request: Request) {
         return reply(request, { error: violation, details: { site, revision: current.revision, actorId } }, 403);
       }
     }
-    const next = { revision: (current?.revision ?? 0) + 1, state: reconcileAssurance(recordBlueprintRevisions(current?.state, merged, request.headers.get("X-CAFM-Person")?.trim() || "Web Portal")) };
+    const next = { revision: (current?.revision ?? 0) + 1, state: reconcileAssurance(recordBlueprintRevisions(current?.state, merged, actor.auditName)) };
     if (current && !forceReset) {
       const violation = validateGovernance(current.state, next.state, site, actorId, parsed.data.governanceProof, globalActor);
       if (violation) {

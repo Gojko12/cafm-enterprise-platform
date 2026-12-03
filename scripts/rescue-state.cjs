@@ -24,7 +24,7 @@ const API = "https://cafm-enterprise-platform.onrender.com/api/cafm-state";
 const SITE = "02-ESOC";
 // V103 (Section 153): the state API requires a Bearer token once CAFM_SYNC_TOKEN
 // is set on the server. Set it here in the environment (or edit this line).
-const TOKEN = process.env.CAFM_SYNC_TOKEN || "";
+const TOKEN = (process.env.CAFM_SYNC_TOKEN || "").trim();
 function authHeaders() { return TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {}; }
 const SUSPICIOUS = 64; // every legitimate targetKey is far shorter than this
 const MAX_CODE = 64; // longest acceptable equipment/location code
