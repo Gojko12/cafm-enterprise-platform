@@ -60,7 +60,7 @@ The nginx config ships HTTP-only so a clean machine starts without certificates.
 
 ## 7. Scope notes
 
-- The database init mounts exactly two scripts: `scripts/postgres-poc-roles.sql` (PostgREST's anonymous role) and `scripts/supabase-v44-blocks.sql` (cafm_blocks, cafm_site_revision, cafm_save_state RPC). The legacy table-era scripts (v49-v97) are NOT mounted - the app writes the V44 blob layout directly.
+- The database init mounts exactly two scripts: `scripts/postgres-poc-roles.sql` (Supabase parity; PostgREST connects as the owner "cafm" and bypasses the V44 tables' RLS) and `scripts/supabase-v44-blocks.sql` (cafm_blocks, cafm_site_revision, cafm_save_state RPC). The legacy table-era scripts (v49-v97) are NOT mounted - the app writes the V44 blob layout directly.
 - Data migration from the live Supabase is WP-5 (rehearsal + reconciliation), not part of this start.
 - `CAFM_OBJECT_STORAGE=local` is set in docker-compose.yml: plan files go to the app volume and stream through the authorized `/api/files` route. Nothing is readable without a token.
 - The live Render deployment keeps running unchanged; this stack is a separate POC environment.

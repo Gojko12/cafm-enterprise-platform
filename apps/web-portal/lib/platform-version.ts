@@ -552,4 +552,35 @@
 // PgAdapter and the data migration rehearsal are WP-5. The Monday sync-parse
 // fix remains V107.
 // MASTER_SPEC Section 158.
-export const PLATFORM_VERSION = "V109";
+
+// V110 (Section 159) ESA-preparation WP-5, migration rehearsal: the live data
+// moves into the WP-4 LOCAL-POC stack. New scripts/migrate-rehearsal.cjs
+// exports every site's envelope from the live state API (read-only, the same
+// path as backup-state.cjs) and imports it through the same cafm_save_state
+// rpc the app uses, preserving the source revision - a raw data move with no
+// app-route merge or audit re-stamping. New scripts/reconcile-report.cjs
+// reads both stacks and compares revision parity, per-collection counts for
+// every top-level state key, and a canonical whole-state digest; its
+// destination read goes through the local app API, so migrated data must
+// pass the app's full state schema. New docs/REHEARSAL.md is the runbook.
+// Compose fixes found while planning this: PGRST_DB_ANON_ROLE removed
+// (PostgREST must run as the owner "cafm" - the anon role holds no table
+// grants and would have broken the app's reads while the SECURITY DEFINER
+// rpc kept writing), and a loopback-only 127.0.0.1:3100 host port added for
+// the rehearsal scripts. No app code changes beyond this version constant;
+// the live deployment is never written by the rehearsal. The Monday
+// sync-parse fix remains V107.
+// MASTER_SPEC Section 159.
+
+// V111 (Section 160) ESA-preparation WP-5 fix, plain-HTTP backend opt-out:
+// the first end-to-end rehearsal run surfaced the last integration gap of
+// the LOCAL-POC profile: resolveBackend() rejected SUPABASE_URL=http://nginx:3100
+// with "Supabase URL must use HTTPS" (the V105 guard is https-or-localhost,
+// and a Docker service name is neither). CAFM_ALLOW_HTTP_BACKEND=1 now
+// explicitly trusts a plain-HTTP backend URL for exactly this case - the
+// internal compose network that never leaves the machine; the Docker POC
+// compose sets it, Render does not, so live behavior is identical. No other
+// app code changes; the rehearsal scripts and the imported data are
+// untouched. The Monday sync-parse fix remains V107.
+// MASTER_SPEC Section 160.
+export const PLATFORM_VERSION = "V111";

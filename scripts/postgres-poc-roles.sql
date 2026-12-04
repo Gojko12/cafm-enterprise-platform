@@ -1,7 +1,11 @@
 -- V109 (Section 158): plain-PostgreSQL roles for the WP-4 Docker POC stack.
--- PostgREST requires its anonymous role to exist; the app connects through
--- PostgREST as the database owner (POSTGRES_USER), which bypasses RLS - the
--- V44 tables enable RLS with no policies, so only the app may touch them,
--- the same posture as the Supabase deployment. Mounted as 00-roles.sql before
--- supabase-v44-blocks.sql (01) by docker-compose.yml.
+-- V110 (Section 159): this role is kept for Supabase parity only - on the
+-- live Supabase deployment PostgREST connects as its own authenticator role
+-- and assumes anon/authenticated/service roles per JWT. In this POC stack
+-- PostgREST connects as the database owner "cafm" (docker-compose.yml sets
+-- no PGRST_DB_ANON_ROLE), which bypasses the V44 tables' RLS (enabled, no
+-- policies) - the same posture as the live app's service-role key. The
+-- authenticator role is created but unused here; mounting this script keeps
+-- the init identical to a Supabase-style setup. Mounted as 00-roles.sql
+-- before supabase-v44-blocks.sql (01) by docker-compose.yml.
 create role authenticator nologin;

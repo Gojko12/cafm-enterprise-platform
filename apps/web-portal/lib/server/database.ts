@@ -34,7 +34,13 @@ export async function resolveBackend(): Promise<Backend> {
   if (url || key) {
     if (!url || !key) throw new Error("Both SUPABASE_URL and a Supabase key are required.");
     const parsedUrl = new URL(url);
-    if (parsedUrl.protocol !== "https:" && parsedUrl.hostname !== "localhost" && parsedUrl.hostname !== "127.0.0.1") throw new Error("Supabase URL must use HTTPS.");
+    // V111 (Section 160): CAFM_ALLOW_HTTP_BACKEND=1 explicitly trusts a
+    // plain-HTTP backend URL - the Docker POC network (SUPABASE_URL points at
+    // the internal nginx /rest/v1 gateway, http://nginx:3100, never reachable
+    // outside the machine). On Render the flag stays unset and the HTTPS-only
+    // guard is unchanged.
+    const allowHttp = process.env.CAFM_ALLOW_HTTP_BACKEND === "1";
+    if (!allowHttp && parsedUrl.protocol !== "https:" && parsedUrl.hostname !== "localhost" && parsedUrl.hostname !== "127.0.0.1") throw new Error("Supabase URL must use HTTPS.");
     return { kind: "supabase", url: `${url.replace(/\/+$/, "")}/rest/v1`, key };
   }
   const directory = path.join(process.cwd(), ".data");

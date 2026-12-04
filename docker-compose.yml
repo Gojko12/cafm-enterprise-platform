@@ -28,14 +28,30 @@ services:
     restart: unless-stopped
 
   postgrest:
-    image: postgrest/postgrest:v12.2
+    # V110 hotfix: the Docker Hub tag is v12.2.2 (the "v12.2" from the
+    # readiness-report draft never existed on Docker Hub).
+    image: postgrest/postgrest:v12.2.2
     environment:
       # The app appends /rest/v1 itself (lib/server/database.ts), so
-      # SUPABASE_URL is the bare PostgREST base, not a Supabase project URL.
+      # SUPABASE_URL points at the nginx /rest/v1 gateway base, not at a
+      # Supabase project URL or bare PostgREST.
       PGRST_DB_URI: postgres://cafm:${POSTGRES_PASSWORD}@db:5432/cafm
       PGRST_DB_SCHEMAS: public
-      PGRST_DB_ANON_ROLE: authenticator
+      # V110 (Section 159): the anon role is the OWNER "cafm", on purpose.
+      # PostgREST v12 disables anonymous access completely when no anon role
+      # is set (every request fails with PGRST302 "Anonymous access is
+      # disabled" - the app cannot read its own state). Pointing the anon
+      # role at "cafm" makes every unauthenticated request run as the
+      # database owner, which bypasses the V44 tables' RLS (enabled, no
+      # policies) - the same posture as the live app's service-role key on
+      # Supabase. The auth boundary stays the app's CAFM_SYNC_TOKEN gate
+      # (V103); PostgREST itself is loopback-only.
+      PGRST_DB_ANON_ROLE: cafm
       PGRST_SERVER_PORT: "3000"
+    # V110 (Section 159): no host port - PostgREST is reachable only inside
+    # the compose network (and through nginx's /rest/v1 gateway); nginx
+    # bridges the Supabase-shaped paths the app and the rehearsal scripts
+    # use.
     depends_on:
       db:
         condition: service_healthy
@@ -48,8 +64,14 @@ services:
         NEXT_PUBLIC_CAFM_SYNC_TOKEN: ${CAFM_SYNC_TOKEN}
         VITE_CAFM_SYNC_TOKEN: ${CAFM_SYNC_TOKEN}
     environment:
-      # Data path: bare PostgREST (app appends /rest/v1).
-      SUPABASE_URL: http://postgrest:3000
+      # V111 (Section 160): the app's HTTPS-only backend guard has an explicit
+      # plain-HTTP opt-out for this internal Docker network (the URL below is
+      # never reachable outside this machine). On Render the flag stays unset.
+      CAFM_ALLOW_HTTP_BACKEND: "1"
+      # Data path: Supabase-shaped through nginx (the app appends /rest/v1
+      # to SUPABASE_URL; nginx's internal 3100 listener strips that prefix
+      # for standalone PostgREST, which serves its tables at the root).
+      SUPABASE_URL: http://nginx:3100
       # PostgREST ignores the apikey/Authorization headers (no JWT auth in this
       # profile; the app's CAFM_SYNC_TOKEN gate is the auth boundary); the app
       # just requires the variable to exist.
@@ -79,6 +101,9 @@ services:
     image: nginx:1.27-alpine
     ports:
       - "80:80"
+      # V110 (Section 159): loopback-only host port for the WP-5 rehearsal
+      # scripts - the Supabase-shaped /rest/v1 gateway (see nginx/cafm.conf).
+      - "127.0.0.1:3100:3100"
     volumes:
       - ./nginx/cafm.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
