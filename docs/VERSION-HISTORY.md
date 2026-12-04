@@ -616,3 +616,18 @@ revision-checked and mutation-id deduped, so a retry whose first attempt
 actually committed returns the revision conflict (409) and the client's
 reload path resolves cleanly. All other errors, messages and status codes
 are unchanged; reads keep the plain transport. MASTER_SPEC Section 162.
+
+V114 (Section 163) sync-parse fix (the long-reserved Monday fix, formerly
+tracked as V107) + retry observability: the portal's stateRequest() parsed
+response.json() BEFORE checking response.ok, so an empty or non-JSON body (a
+proxy 502 page while a container restarts) surfaced the raw browser exception
+"Failed to execute 'json' on 'Response': Unexpected end of JSON input" inside
+the State sync banner. The body is now read as text and parsed defensively;
+empty or unparseable bodies become the same readable StateRequestError as any
+other failing response ("HTTP 502 - the server did not return data (it may be
+restarting)."), and parseable responses behave identically. The V113 save-rpc
+retry now also logs one warn line per gateway blip ("Supabase gateway blip;
+retrying state request") so the backend's timeout frequency is measurable per
+day instead of anecdotal. Renumbered from the reserved V107 to V114 to keep
+PLATFORM_VERSION monotonic after V108-V113 shipped in the meantime.
+MASTER_SPEC Section 163.

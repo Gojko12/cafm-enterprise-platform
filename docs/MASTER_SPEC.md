@@ -1780,3 +1780,15 @@ Motivation: two live mobile WR updates on 02-ESOC (V112 verification day) each t
 Deployment order: 1) node scripts\backup-state.cjs (five OK) 2) npm --prefix apps\web-portal run typecheck, node scripts\check-code-health.cjs 3) node scripts\deploy.cjs "V113 Section 162 save rpc 504 retry" 4) verify: sidebar V113, https://cafm-enterprise-platform.onrender.com/api/health returns 200 "V113", and one Phone WR update syncing within seconds with no banner.
 
 Files: lib/server/database.ts (154), app/api/cafm-state/route.ts (572), platform-version.ts V113 (6), docs/VERSION-HISTORY.md (+13), MASTER_SPEC Section 162. Web PLATFORM_VERSION V113; mobile unchanged (V38).
+
+## Section 163: sync-parse defensive fix (V114, the reserved Monday fix, formerly V107)
+
+Motivation: the fix reserved since the start of the ESA-preparation program (bumped V104 -> V105 -> V106 -> V107 as the work packages took the numbers, then frozen as "the Monday sync-parse fix"). Symptom: the local portal once showed "State sync: Failed to execute 'json' on 'Response': Unexpected end of JSON input" during a Docker POC container restart. Cause: lib/cafm-state-request.ts called response.json() before checking response.ok, so an empty or non-JSON body (the nginx 502 page while the app container restarts, any proxy blip) threw the raw browser exception into the State sync banner instead of a readable error.
+
+- lib/cafm-state-request.ts (44 lines): the body is read as text and parsed defensively. Empty or unparseable body + failing status -> StateRequestError "HTTP <status> - the server did not return data (it may be restarting)." (the store's normal sync-error path: visible, mute-able, cleared by the normal sync loop); empty body + ok -> the existing "Invalid state response."; parseable responses behave identically to before (same messages, same details handling).
+- lib/server/database.ts (158 lines): the V113 supabaseRequestWithRetry now logs one warn line per gateway blip ("Supabase gateway blip; retrying state request", status + truncated query) before its 2 s wait, making the backend timeout frequency countable per day; the error still only logs when the retry also fails.
+- Numbering: the fix ships as V114 (not the reserved V107) so PLATFORM_VERSION stays monotonic after V108-V113 shipped in the meantime; the handover's "Monday fix = V107" line closes with "shipped as V114 (Section 163)".
+
+Deployment order: 1) node scripts\backup-state.cjs (five OK) 2) npm --prefix apps\web-portal run typecheck, node scripts\check-code-health.cjs 3) node scripts\deploy.cjs "V114 Section 163 sync parse fix" 4) verify: sidebar V114, https://cafm-enterprise-platform.onrender.com/api/health returns 200 "V114", one Phone WR update green. Optional local proof of the fixed banner: docker compose stop app, open the portal (expect the readable restart message instead of the raw json exception), docker compose start app.
+
+Files: lib/cafm-state-request.ts (44), lib/server/database.ts (158), platform-version.ts V114 (6), docs/VERSION-HISTORY.md (+16), MASTER_SPEC Section 163. Web PLATFORM_VERSION V114; mobile unchanged (V38).

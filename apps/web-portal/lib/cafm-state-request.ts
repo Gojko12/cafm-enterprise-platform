@@ -11,7 +11,21 @@ export async function stateRequest(site: SiteId, person: string, method: "GET" |
     body: body ? JSON.stringify(body) : undefined,
     cache: "no-store",
   });
-  const result: unknown = await response.json();
+  // V114 (Section 163, the long-reserved Monday sync-parse fix): parse
+  // defensively. A restarting container or an intermediate proxy can answer
+  // with an empty or non-JSON body (observed on the Docker POC stack: the
+  // nginx 502 page while the app container restarts); response.json() then
+  // threw the raw browser exception ("Unexpected end of JSON input") straight
+  // into the State sync banner. Empty or unparseable bodies now become the
+  // same readable StateRequestError as any other failing response; parseable
+  // responses behave identically to before.
+  const text = await response.text();
+  let result: unknown = undefined;
+  if (text) { try { result = JSON.parse(text); } catch { result = undefined; } }
+  if (result === undefined) {
+    if (!response.ok) throw new StateRequestError(`HTTP ${response.status} - the server did not return data (it may be restarting).`, response.status);
+    throw new Error("Invalid state response.");
+  }
   if (!response.ok) {
     const body = result && typeof result === "object" ? result as Record<string, unknown> : {};
     const message = typeof body.error === "string" && body.error ? body.error : `HTTP ${response.status}`;

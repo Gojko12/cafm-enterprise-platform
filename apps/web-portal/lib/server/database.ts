@@ -12,6 +12,7 @@ import { access, mkdir, rename } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import { log } from "@/lib/server/logging";
 
 export type SupabaseBackend = { kind: "supabase"; url: string; key: string };
 export type FileBackend = { kind: "disk" | "temporary"; directory: string; filename: string; lockFile: string };
@@ -97,6 +98,9 @@ export async function supabaseRequestWithRetry(storage: SupabaseBackend, query: 
   } catch (error) {
     const status = error instanceof Error && "status" in error ? (error as { status?: number }).status : undefined;
     if (status === undefined || !GATEWAY_BLIP_STATUSES.has(status)) throw error;
+    // V114 (Section 163): one warn line per blip makes the backend's timeout
+    // frequency countable per day; the error only logs when the retry also fails.
+    log.warn("Supabase gateway blip; retrying state request", { status, query: query.slice(0, 40) });
     await new Promise((resolve) => setTimeout(resolve, 2000));
     return supabaseRequest(storage, query, init);
   }
