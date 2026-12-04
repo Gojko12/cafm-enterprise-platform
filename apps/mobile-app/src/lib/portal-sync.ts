@@ -105,6 +105,7 @@ export async function request(site: SiteId, person: string, method: "GET" | "POS
     signal: combinedSignal,
   };
   let response: Response;
+  const startedAt = Date.now();
   try {
     response = await fetch(endpoint, options);
     if (!override && response.status === 404 && ["localhost", "127.0.0.1"].includes(window.location.hostname) && window.location.protocol === "http:" && window.location.port !== "3000") {
@@ -117,6 +118,8 @@ export async function request(site: SiteId, person: string, method: "GET" | "POS
     throw new Error(`Could not reach the CAFM sync API. Changes remain on this device. ${error instanceof Error ? error.message : ""}`);
   }
   const raw = await response.text();
+  // V119 (Section 168): per-request timing line at debug (verbose) level.
+  console.debug(`[cafm-sync ${new Date().toISOString().slice(11, 19)}]`, method, "->", response.status, `${raw.length}B`, `${Date.now() - startedAt}ms`);
   let data: unknown = null;
   if (raw.trim()) {
     try { data = JSON.parse(raw); }

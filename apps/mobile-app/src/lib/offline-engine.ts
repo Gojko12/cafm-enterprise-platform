@@ -1,6 +1,7 @@
 import { getDB } from "./db.js";
 import { BaseWorkRequest, Building, Floor, Room, Equipment, SiteId } from "@cafm/shared-schema";
 import { getKnownRevision, loadKnownRevisions, pushWorkRequestDelta, stable, synchronizePortal } from "./portal-sync";
+import { syncLog } from "./sync-delta-push";
 
 /**
  * Generate UUID v4
@@ -442,7 +443,9 @@ export class OfflineEngine {
       try {
         const fast = await this.tryDeltaPush(workRequestId);
         if (fast) return fast;
-      } catch { /* fall back to the full sync path */ }
+      } catch (error) {
+        syncLog("warn", "delta fast path failed, falling back to full sync", { wr: workRequestId, error: error instanceof Error ? error.message : String(error) });
+      }
     }
     return this.syncNow(workRequestId);
   }
@@ -452,7 +455,8 @@ export class OfflineEngine {
   // queued, photos for this WR), and throws on any server/network error (caller falls
   // back to the full sync).
   private async tryDeltaPush(workRequestId: string): Promise<SyncStatus | null> {
-    if (this.simulatedOffline || !this.isOnline || (typeof navigator !== "undefined" && !navigator.onLine)) return null;
+    const skip = (reason: string) => { syncLog("debug", "delta fast path skipped", { wr: workRequestId, reason }); return null; };
+    if (this.simulatedOffline || !this.isOnline || (typeof navigator !== "undefined" && !navigator.onLine)) return skip("offline");
     // V117 (Section 166): a missing stored revision is fine - POST with 0; the 409 reply
     // carries the server's current revision and pushWorkRequestDelta retries with it, so
     // no full ~3 MB GET is needed to bootstrap the fast path after an update.
@@ -462,12 +466,13 @@ export class OfflineEngine {
     const pending = await db.getAllFromIndex("syncQueue", "by-status", "PENDING");
     const photos = await db.getAllFromIndex("photoQueue", "by-status", "PENDING");
     const forWr = pending.filter((item) => item.Payload && typeof item.Payload.WR_ID === "string" && item.Payload.WR_ID === workRequestId);
-    if (forWr.length === 0) return null;
-    if (pending.some((item) => !item.Payload || item.Payload.WR_ID !== workRequestId)) return null;
-    if (pending.some((item) => item.MutationType !== "WR_UPDATE" && item.MutationType !== "WR_ASSIGNMENT")) return null;
-    if (photos.some((item) => item.WR_ID === workRequestId)) return null;
+    if (forWr.length === 0) return skip("no pending items for this WR");
+    if (pending.some((item) => !item.Payload || item.Payload.WR_ID !== workRequestId)) return skip("other WRs also queued");
+    if (pending.some((item) => item.MutationType !== "WR_UPDATE" && item.MutationType !== "WR_ASSIGNMENT")) return skip("non-WR mutation queued");
+    if (photos.some((item) => item.WR_ID === workRequestId)) return skip("photos pending for this WR");
     const latest = forWr.slice().sort((a, b) => a.CreatedAt.localeCompare(b.CreatedAt) || a.QueueId.localeCompare(b.QueueId)).at(-1)!;
     await pushWorkRequestDelta(this.site, this.person, revision, latest.Payload as Record<string, unknown>, [latest.QueueId]);
+    syncLog("info", "delta fast path applied, queue marked synced", { wr: workRequestId, items: forWr.length });
     // Same bookkeeping as the full path: mark the queue item SYNCED and stamp lastSyncTime.
     const syncedAt = new Date().toISOString();
     const tx = db.transaction(["syncQueue", "syncMetadata"], "readwrite");

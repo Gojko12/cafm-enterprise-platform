@@ -15,6 +15,7 @@ import { migrateWorkRequestIdsTo10Digits } from "./wr-id-migration";
 import type { GovernanceProof } from "./wr-governance-types";
 import { stateRequest, StateRequestError } from "./cafm-state-request";
 import { buildSyncDelta } from "./sync-delta";
+import { PollBackoff, syncLog } from "./sync-log";
 import { permanentPushFailure } from "./stuck-change";
 import { appendChangeLog, diffChangeLog } from "./change-log";
 import { StuckChangeAlert } from "@/components/common/StuckChangeAlert";
@@ -30,6 +31,7 @@ export { getEffectiveCraftpersonShift } from "./craftperson-shifts";
 let liveWatchCount = 0;
 export function setLiveWatch(active: boolean): void {
   liveWatchCount = Math.max(0, liveWatchCount + (active ? 1 : -1));
+  syncLog("info", active ? "live-watch ON (1s polls)" : "live-watch off", { watchers: liveWatchCount });
 }
 export type { DemoData, ExtractedDesk, TradeRoleMapping, SiteRoleMapping } from "./cafm-data";
 
@@ -418,16 +420,20 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
           }
           const result = stuckRef.current ? null
             : await stateRequest(site, personRef.current, "GET", undefined, undefined, knownRevision.current ? revision.current : undefined);
+          if (result?.unchanged) syncLog("debug", "poll unchanged", { revision: result.revision });
           if (result && !hasUnsavedUserEditsRef.current && result.revision !== revision.current && result.state && JSON.stringify(current.current) === serialized) {
             if (typeof result.state !== "object" || !("workRequests" in result.state) || !Array.isArray(result.state.workRequests)) throw new Error("Invalid server state.");
+            syncLog("info", "server revision changed, applying full state", { from: revision.current, to: result.revision, liveWatch: liveWatchCount > 0 });
             const next = normalizeServerState(result.state as DemoData, site);
             revision.current = result.revision;
+            syncLog("info", "server state applied", { revision: result.revision, workRequests: next.workRequests.length });
             acknowledged.current = JSON.stringify(next);
             safeStorageSet(baseKey, JSON.stringify({ revision: revision.current }), site);
             current.current = next;
             if (active) setData(next);
           }
         }
+        backoff.reset();
         if (active) setSyncError(null);
       } catch (error) {
         if (error instanceof StateRequestError && (error.status === 503 || error.status === 409 && /state (has )?changed/i.test(error.message))) {
@@ -438,6 +444,8 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
         }
         const context = error instanceof StateRequestError ? ` (HTTP ${error.status}, site ${site})` : "";
         const message = error instanceof Error ? error.message : "State sync failed.";
+        backoff.fail();
+        syncLog("warn", "state sync failed", { operation: hasUnsavedUserEditsRef.current ? "push" : "poll", revision: revision.current, error: message + context });
         console.error("CAFM state sync failed", { site, person: personRef.current, actorId: actorIdRef.current, revision: revision.current, operation: hasUnsavedUserEditsRef.current ? "push" : "poll", pendingWorkRequests: [...dirtyWrIdsRef.current], pendingFields: [...dirtyFieldsRef.current], error, details: error instanceof StateRequestError ? error.details : undefined });
         // V54 (Section 104): a failure that can never succeed on retry (governance,
         // schema or permission rejection, or a deterministic merge conflict) stops the
@@ -465,9 +473,11 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
     };
     const run = () => { if (document.visibilityState === "visible") void sync(); };
     // V116 (Section 165): same cheap revision fast-path GET, just re-scheduled at 1000 ms
-    // while live-watch is active; default 2500 ms behavior is unchanged otherwise.
+    // while live-watch is active; V119 (Section 168): backoff + jitter on failures so a
+    // struggling backend is not hammered by a herd of full-state reads.
+    const backoff = new PollBackoff();
     let pollTimer: number | null = null;
-    const schedulePoll = () => { pollTimer = window.setTimeout(() => { run(); schedulePoll(); }, liveWatchCount > 0 ? 1000 : 2500); };
+    const schedulePoll = () => { pollTimer = window.setTimeout(() => { run(); schedulePoll(); }, backoff.delay(liveWatchCount > 0)); };
     schedulePoll();
     window.addEventListener("focus", run);
     document.addEventListener("visibilitychange", run);

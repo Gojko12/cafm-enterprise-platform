@@ -674,3 +674,15 @@ for a full ~3 MB GET that times out at 60s on a loaded backend. On success all s
 PENDING queue items are marked SYNCED (superseded by the latest payload), matching the
 full path's coalescing. Tests: 7 delta cases pass (incl. the revision-0 bootstrap);
 14 pre-existing WP-7 failures unchanged. Mobile V41 -> V42. MASTER_SPEC Section 167.
+V119 (Section 168) live-refresh hardening + sync debug logging. Diagnosis from the field
+(web popup took 1-2 min, banner "HTTP 500 site 02-ESOC"): the mobile delta push itself
+worked ("1 changes sent"), but when the revision changes every watching web tab fires a
+full ~3 MB state GET at once; on the loaded Nano those reads 500 (statement timeout) and
+the 1s live-watch poll retried them in a herd, making the backend worse. Web now backs
+off poll failures with jitter (1s/2.5s base, doubling to a 30s cap) and logs every event
+([cafm-sync HH:MM:SS] lines: revision changes, full-state applies with counts, backoff
+steps, live-watch on/off; per-poll unchanged lines at debug/verbose). Mobile logs the same
+way: delta push ok (from/to revision, bytes, ms), 409-retry, fast-path skip reasons, and
+per-request method/status/bytes/ms at debug. New lib/sync-log.ts on web, syncLog in
+sync-delta-push on mobile. No protocol change. Tests: 7 delta cases still pass, 14
+pre-existing WP-7 failures unchanged. Mobile V42 -> V43. MASTER_SPEC Section 168.

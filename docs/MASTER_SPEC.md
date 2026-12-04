@@ -1867,3 +1867,37 @@ the latest payload), exactly like coalescePendingWorkRequestUpdates on the full 
 Tests: the "no stored revision" case now asserts the delta is used (revision 0 -> 409 ->
 retry) with syncNow never called; all 7 V116-V118 delta cases pass, 14 pre-existing WP-7
 failures unchanged. Versions: PLATFORM_VERSION V117 -> V118, mobile V41 -> V42.
+## Section 168: live-refresh hardening + sync debug logging (V119, mobile V43)
+
+Field report (04-12-2026 ~21:10, after V118): mobile delta push works ("Synchronization
+complete. 1 changes sent. 10 remain queued") and the checklist/status do reach the web
+popup - but 1-2 minutes late, with the web banner "State sync: Could not read the
+persisted CAFM state. (HTTP 500, site 02-ESOC)". Diagnosis: when a mobile push bumps the
+revision, EVERY watching web tab fires a full ~3 MB state GET at once; on the loaded Nano
+those reads hit the statement timeout (HTTP 500) and the V116 1s live-watch poll retried
+them in a herd, feeding the meltdown. Checklist vs status delay was the same full-read
+retry queue, not a different path.
+
+Changes (no protocol change, no route change):
+
+1. Web: new lib/sync-log.ts - syncLog() prints one timestamped [cafm-sync HH:MM:SS] line
+   per event (info: revision changes, full-state applies with workRequest counts, backoff
+   steps, live-watch on/off; debug/verbose: per-poll unchanged, per-request lines) - plus
+   PollBackoff: poll delay is 1000 ms in live-watch / 2500 ms normally, doubling on
+   consecutive failures up to a 30 s cap, with 0-400 ms jitter so tabs do not herd. On a
+   healthy backend a mobile answer is detected and applied within ~1-2 s; under load the
+   tab degrades to sparse retries instead of hammering.
+2. Mobile: same [cafm-sync] log lines - delta push ok (from/to revision, upload bytes, ms),
+   409 retry with the server revision, fast-path skip reasons (offline / other WRs queued /
+   non-WR mutation / photos pending), full-sync fallback reason, and per-request
+   method/status/bytes/ms at debug level in request().
+3. cafm-store.tsx stays within its baseline (backoff lives in sync-log.ts).
+
+How to read the logs when debugging: DevTools console, filter "cafm-sync"; enable Verbose
+for per-poll lines. Watch: mobile "delta push ok" -> web "server revision changed" ->
+"server state applied" should be within ~1-2 s on a healthy backend; a growing gap plus
+HTTP 500 lines means the database tier is the bottleneck (see Section 147 scope note).
+
+Tests: the 7 V116-V118 delta cases still pass; 14 pre-existing WP-7 failures unchanged.
+Versions: PLATFORM_VERSION V118 -> V119, mobile V42 -> V43 (version.ts + sw.js v43),
+VERSION-HISTORY entry, this section.

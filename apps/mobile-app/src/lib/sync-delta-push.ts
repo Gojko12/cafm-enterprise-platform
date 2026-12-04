@@ -9,6 +9,16 @@ export class SyncRequestError extends Error {
   constructor(message: string, readonly status: number, readonly details?: unknown) { super(message); }
 }
 
+// V119 (Section 168): one-line timestamped sync events, visible in the console by
+// default at info level (per-request lines are debug/verbose).
+export function syncLog(level: "info" | "debug" | "warn", message: string, data?: unknown): void {
+  const stamp = new Date().toISOString().slice(11, 19);
+  const args = data === undefined ? [] : [data];
+  if (level === "warn") console.warn(`[cafm-sync ${stamp}]`, message, ...args);
+  else if (level === "info") console.info(`[cafm-sync ${stamp}]`, message, ...args);
+  else console.debug(`[cafm-sync ${stamp}]`, message, ...args);
+}
+
 // V94: the revision the app last saw per site, offered to the portal so an unchanged
 // state is answered with a tiny envelope instead of re-downloading everything.
 export const knownRevisions = new Map<string, number>();
@@ -36,16 +46,23 @@ export async function pushWorkRequestDelta(
     revision,
     delta: { workRequests: [wr], deletedWrIds: [], collections: { mobileMutationIds: mutationIds } },
   };
+  const started = Date.now();
   for (let attempt = 0; ; attempt++) {
     try {
       const saved = await request(site, person, "POST", body, signal);
       knownRevisions.set(site, saved.revision);
+      syncLog("info", "delta push ok", { site, wr: wr.WR_ID, from: body.revision, to: saved.revision, bytes: JSON.stringify(body).length, ms: Date.now() - started });
       return saved.revision;
     } catch (error) {
       if (attempt === 0 && error instanceof SyncRequestError && error.status === 409) {
         const fresh = (error.details as { revision?: unknown } | undefined)?.revision;
-        if (typeof fresh === "number" && Number.isInteger(fresh) && fresh >= 0) { body.revision = fresh; continue; }
+        if (typeof fresh === "number" && Number.isInteger(fresh) && fresh >= 0) {
+          syncLog("info", "delta push 409, retrying with server revision", { site, fresh });
+          body.revision = fresh;
+          continue;
+        }
       }
+      syncLog("warn", "delta push failed", { site, wr: wr.WR_ID, revision: body.revision, ms: Date.now() - started, error: error instanceof Error ? error.message : String(error) });
       throw error;
     }
   }
