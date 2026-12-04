@@ -1820,3 +1820,27 @@ Known limitation (deliberate, no route change): the delta POST response still ca
 Tests: 6 new V116 cases in apps/mobile-app/src/lib/portal-sync.test.ts (delta used when conditions hold; full path when photos pending / another WR queued / offline / no known revision; 409 triggers full fallback with queue preserved and knownRevision not advanced; mobileMutationIds carried; knownRevision updated from the delta response) - all pass. The 14 pre-existing failures in these two suites (WP-7 test rot: memory-db shim lacks tx.store.index, UpdatedAt fixture drift, blueprint fixture schema, jsdom gaps) are unchanged by this version. web typecheck clean; mobile type-check shows only the pre-existing TableColumns TS2307.
 
 Version bumps: PLATFORM_VERSION V115 -> V116, mobile V39 -> V40 (version.ts + sw.js cafm-mobile-v40), VERSION-HISTORY entry, this section.
+## Section 166: delta fast-path robustness (V117, mobile V41)
+
+Symptom (live, 04-12-2026 ~18:00): after updating the phone to the V116 build, checklist
+answers + the 78% completion on WR 2026000049 sat unsynced for 5+ minutes while the web
+popup still showed only the two pre-update answers. Diagnosis: knownRevisions is an
+in-memory map - after every reload / service-worker update it is empty, so the V116 delta
+fast path was ineligible and every answer waited for a full ~3 MB GET+POST on the loaded
+Nano (60 s GET timeout, V96 60 s backoff). Two fixes, no protocol change:
+
+1. portal-sync.ts / new lib/sync-delta-push.ts (file-cap split; portal-sync.ts stays the
+   facade and re-exports the helpers): every successful sync now also persists
+   `revision:<site>` into the syncMetadata store (in the same transaction as lastSyncTime),
+   and the new exported loadKnownRevisions(db) restores the map; OfflineEngine calls it
+   lazily once per session (ensureKnownRevisions) before both the full sync and the delta
+   fast path. The delta path is therefore available from the first answer after an update.
+2. pushWorkRequestDelta: SyncRequestError now carries the parsed error body; on a 409 the
+   route's reply contains the server's current revision, so the delta is retried once with
+   that fresh revision instead of dropping to the full sync. Any other error still falls
+   back to the full path (queue untouched until confirmed).
+
+Tests: new case "retries the delta once with the server's fresh revision on 409 (no full
+sync)" plus the six V116 cases all pass; the 14 pre-existing suite failures (WP-7) are
+unchanged. Versions: PLATFORM_VERSION V116 -> V117, mobile V40 -> V41 (version.ts +
+sw.js cafm-mobile-v41), VERSION-HISTORY entry, this section.

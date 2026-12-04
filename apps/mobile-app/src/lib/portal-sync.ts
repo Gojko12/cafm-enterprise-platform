@@ -11,6 +11,8 @@ import type {
 import type { IDBPDatabase } from "idb";
 import type { MobileAppDB, OfflinePhotoQueueEntry, SyncQueueEntry } from "./db";
 import { classifyQueuedItems } from "./sync-queue-classify";
+import { knownRevisions, SyncRequestError } from "./sync-delta-push";
+export { getKnownRevision, loadKnownRevisions, pushWorkRequestDelta } from "./sync-delta-push";
 import { AuditCampaignSchema, AuditFindingSchema, AuditInspectionSchema, AuditSettingsSchema, AuditTemplateSchema } from "../../../web-portal/lib/audit-assurance-types";
 import { AuditAssuranceSchema, EquipmentInspectionSheetSchema, completeEquipmentInspection, defaultKmisConfig } from "../../../web-portal/lib/equipment-inspection";
 import { seedSiteData } from "../../../web-portal/lib/demo-seed";
@@ -46,9 +48,7 @@ const stateSchema = z.object({
   catch (error) { context.addIssue({ code: "custom", message: error instanceof Error ? error.message : "Invalid PM blueprint family state." }); return z.NEVER; }
 });
 const responseSchema = z.object({ revision: z.number().int().nonnegative(), state: stateSchema.nullable(), unchanged: z.boolean().optional() });
-// V94: the revision the app last saw per site, offered to the portal so an unchanged
-// state is answered with a tiny envelope instead of re-downloading everything.
-const knownRevisions = new Map<string, number>();
+// V94/V116/V117: knownRevisions + SyncRequestError live in ./sync-delta-push (file-cap split).
 const stepSchema = z.object({
   AuditId: z.string().min(1), StepId: z.string().min(1), WR_ID: z.string().min(1),
   Action: z.enum(["PASS", "FAIL", "UPDATE_VALUE"]), Result: z.union([z.string(), z.number(), z.boolean()]).optional(),
@@ -63,9 +63,6 @@ const sessionSchema = z.object({
   TimerOverrideReason: z.string().optional(), Status: z.literal("STOPPED"),
 });
 type State = z.infer<typeof stateSchema>;
-class SyncRequestError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
-}
 
 export function stable(value: unknown): string {
   if (value === undefined) return "undefined";
@@ -78,7 +75,8 @@ export function stable(value: unknown): string {
   return JSON.stringify(value);
 }
 
-async function request(site: SiteId, person: string, method: "GET" | "POST", body?: unknown, signal?: AbortSignal, knownRevision?: number) {
+// Exported for ./sync-delta-push (the delta fast path reuses this exact HTTP helper).
+export async function request(site: SiteId, person: string, method: "GET" | "POST", body?: unknown, signal?: AbortSignal, knownRevision?: number) {
   const token = import.meta.env.VITE_CAFM_SYNC_TOKEN;
   const override = localStorage.getItem("cafm_api_base_url")?.trim() || import.meta.env.VITE_API_BASE_URL?.trim();
   let endpoint = "/api/cafm-state";
@@ -126,7 +124,7 @@ async function request(site: SiteId, person: string, method: "GET" | "POST", bod
   }
   if (!response.ok) {
     const message = data && typeof data === "object" && "error" in data ? String(data.error) : `HTTP ${response.status}`;
-    throw new SyncRequestError(`Synchronization failed: ${message}`, response.status);
+    throw new SyncRequestError(`Synchronization failed: ${message}`, response.status, data);
   }
   if (data === null) throw new SyncRequestError(`Synchronization failed: the portal returned an empty response (HTTP ${response.status}).`, response.status);
   const parsed = responseSchema.safeParse(data);
@@ -239,29 +237,8 @@ function replaceRequest(state: State, wr: BaseWorkRequest, previous?: BaseWorkRe
   else state.workRequests[index] = wr;
 }
 
-// V116 (Section 165): the revision the app last acknowledged per site - the fast-path
-// GET header and the single-WR delta push both rely on it.
-export function getKnownRevision(site: SiteId): number | undefined {
-  return knownRevisions.get(site);
-}
-
-// V116 (Section 165): single-WR delta fast path. POSTs { revision, delta } carrying only
-// the changed work request plus the mobileMutationIds bookkeeping, so a checklist answer
-// on the phone uploads a few KB instead of the full ~3 MB site state. The server pipeline
-// is untouched (Stage B delta resolution, revision check, cafm_save_state). Any failure
-// (409 stale revision, network, validation) throws - the caller falls back to the full
-// sync, and nothing is marked synced until the server answers.
-export async function pushWorkRequestDelta(
-  site: SiteId, person: string, revision: number,
-  wr: Record<string, unknown>, mutationIds: string[], signal?: AbortSignal,
-): Promise<number> {
-  const saved = await request(site, person, "POST", {
-    revision,
-    delta: { workRequests: [wr], deletedWrIds: [], collections: { mobileMutationIds: mutationIds } },
-  }, signal);
-  knownRevisions.set(site, saved.revision);
-  return saved.revision;
-}
+// V116/V117 delta helpers (getKnownRevision / pushWorkRequestDelta / loadKnownRevisions)
+// are re-exported from ./sync-delta-push at the top of this file.
 
 export async function synchronizePortal(
   db: IDBPDatabase<MobileAppDB>, site: SiteId, person: string,
@@ -558,6 +535,7 @@ async function synchronizePortalOnce(
     await tx.objectStore("photoQueue").put(message ? { ...item, SyncStatus: "FAILED", ErrorMessage: message } : { ...item, SyncStatus: "SYNCED", SyncedAt: syncedAt });
   }
   await tx.objectStore("syncMetadata").put({ key: "lastSyncTime", value: syncedAt, updatedAt: syncedAt });
+  await tx.objectStore("syncMetadata").put({ key: `revision:${site}`, value: String(knownRevisions.get(site) ?? response.revision), updatedAt: syncedAt });
   await tx.objectStore("syncMetadata").put({ key: `siteContext:${site}`, value: JSON.stringify({ craftspeople: state.craftspeople ?? [], userAccessProfiles: state.userAccessProfiles ?? [], locationFreezes: state.locationFreezes ?? [],   suppressedPmOccurrences: state.suppressedPmOccurrences ?? [], stakeholderTeams: state.stakeholderTeams ?? [], coordinationRequirements: state.coordinationRequirements ?? [], pmCoordination: state.pmCoordination ?? [] }), updatedAt: syncedAt });
   await tx.objectStore("syncMetadata").put({ key: `auditContext:${site}`, value: JSON.stringify({ auditCampaigns: state.auditCampaigns ?? [], auditFindings: state.auditFindings ?? [], auditInspections: state.auditInspections ?? [], auditSettings: state.auditSettings, auditTemplates: state.auditTemplates ?? [], auditAssurance: state.auditAssurance }), updatedAt: syncedAt });
   await tx.done;

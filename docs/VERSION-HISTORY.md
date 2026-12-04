@@ -657,3 +657,11 @@ shows on the leader's screen within 1-2 s. Zero server route changes (Stage B de
 protocol from Section 96 reused as-is). Tests: 6 new V116 cases in portal-sync.test.ts
 pass; the 14 pre-existing suite failures (WP-7) are unchanged. Mobile V39 -> V40.
 MASTER_SPEC Section 165.
+V117 (Section 166) delta fast-path robustness (fix for "answers not syncing after an
+app update"): the per-site known revision is now persisted to syncMetadata on every
+successful sync and reloaded on app start, so pushWorkRequestDelta is usable immediately
+after a reload/SW update instead of waiting for the first full ~3 MB GET to finish on a
+loaded backend; and a 409 from the delta POST now retries once with the fresh revision
+carried in the error body instead of falling back to the full sync. SyncRequestError now
+carries the parsed error body. Tests: 7 V116/V117 delta cases pass; the 14 pre-existing
+WP-7 failures are unchanged. Mobile V40 -> V41. MASTER_SPEC Section 166.

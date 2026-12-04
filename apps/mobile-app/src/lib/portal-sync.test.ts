@@ -32,6 +32,7 @@ describe("portal synchronization", () => {
   let deltaPostCount: number;
   let lastPost: unknown;
   let forceDelta409: boolean;
+  let includeRevisionIn409: boolean;
 
   beforeEach(async () => {
     await clearAllData();
@@ -44,6 +45,7 @@ describe("portal synchronization", () => {
     deltaPostCount = 0;
     lastPost = undefined;
     forceDelta409 = false;
+    includeRevisionIn409 = true; // the real route's 409 reply carries { revision }
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
       expect(init.headers).toMatchObject({ "X-CAFM-Site-Id": "SITE-01", "X-CAFM-Person": "TECH-001" });
       if (init.method === "POST") {
@@ -53,7 +55,8 @@ describe("portal synchronization", () => {
         if (payload.delta) deltaPostCount++;
         if (payload.revision !== revision || forceDelta409) {
           forceDelta409 = false;
-          return { ok: false, status: 409, json: async () => ({ error: "State changed" }), text: async () => JSON.stringify({ error: "State changed" }) };
+          const body409 = { error: "State changed", ...(includeRevisionIn409 ? { revision } : {}) };
+          return { ok: false, status: 409, json: async () => body409, text: async () => JSON.stringify(body409) };
         }
         if (payload.delta) {
           state = applySyncDelta(state, payload.delta) as typeof state;
@@ -284,9 +287,26 @@ describe("portal synchronization", () => {
       expect(state.workRequests[0].Description).toBe("Answered on phone");
     });
 
+    it("retries the delta once with the server's fresh revision on 409 (no full sync)", async () => {
+      const { engine, db } = await prime();
+      await engine.saveWorkRequest({ ...original, Description: "Concurrent" });
+      revision = 5; // another client saved in between; the 409 body reports revision 5
+      forceDelta409 = true;
+      const fullSpy = vi.spyOn(engine, "syncNow");
+      const status = await engine.syncAfterChanges("WR-1");
+      expect(deltaPostCount).toBe(3); // prime + rejected + retried
+      expect((lastPost as { revision: number }).revision).toBe(5);
+      expect(fullSpy).not.toHaveBeenCalled();
+      expect(status).toMatchObject({ synced: 1, pending: 0 });
+      expect(await db.getAllFromIndex("syncQueue", "by-status", "PENDING")).toHaveLength(0);
+      expect(getKnownRevision("SITE-01" as SiteId)).toBe(6);
+      expect(state.workRequests[0].Description).toBe("Concurrent");
+    });
+
     it("falls back to the full sync when the delta POST is rejected (409) and keeps the queue", async () => {
       const { engine, db } = await prime();
       await engine.saveWorkRequest({ ...original, Description: "Conflict" });
+      includeRevisionIn409 = false; // 409 without a fresh revision -> no retry possible
       forceDelta409 = true;
       const fullSpy = vi.spyOn(engine, "syncNow").mockResolvedValue({ synced: 0, failed: 0, pending: 1, lastSyncTime: null });
       const status = await engine.syncAfterChanges("WR-1");

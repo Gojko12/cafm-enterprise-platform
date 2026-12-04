@@ -1,6 +1,6 @@
 import { getDB } from "./db.js";
 import { BaseWorkRequest, Building, Floor, Room, Equipment, SiteId } from "@cafm/shared-schema";
-import { getKnownRevision, pushWorkRequestDelta, stable, synchronizePortal } from "./portal-sync";
+import { getKnownRevision, loadKnownRevisions, pushWorkRequestDelta, stable, synchronizePortal } from "./portal-sync";
 
 /**
  * Generate UUID v4
@@ -71,6 +71,7 @@ export class OfflineEngine {
   private person = "TECH-001";
   private simulatedOffline = false;
   private syncAbort: AbortController | null = null;
+  private knownRevisionsLoaded = false;
   private onlineChangeListeners: Array<(isOnline: boolean) => void> = [];
   private syncStatusListeners: Array<(status: SyncStatus) => void> = [];
 
@@ -386,6 +387,7 @@ export class OfflineEngine {
 
     try {
       const db = await getDB();
+      await this.ensureKnownRevisions(db);
       await this.coalescePendingWorkRequestUpdates(db);
       const allSyncItems = await db.getAllFromIndex("syncQueue", "by-status", "PENDING");
       const allPhotoItems = await db.getAllFromIndex("photoQueue", "by-status", "PENDING");
@@ -423,6 +425,14 @@ export class OfflineEngine {
     }
   }
 
+  // V117 (Section 166): reload the persisted per-site revisions once per session so the
+  // delta fast path is available immediately after a reload/SW update.
+  private async ensureKnownRevisions(db: Awaited<ReturnType<typeof getDB>>): Promise<void> {
+    if (this.knownRevisionsLoaded) return;
+    await loadKnownRevisions(db);
+    this.knownRevisionsLoaded = true;
+  }
+
   async syncAfterChanges(workRequestId?: string): Promise<SyncStatus> {
     // V116 (Section 165): an online single-WR answer push goes through the delta fast
     // path (a few KB instead of the full ~3 MB state). Any failure - or any condition
@@ -446,6 +456,7 @@ export class OfflineEngine {
     const revision = getKnownRevision(this.site);
     if (revision === undefined) return null;
     const db = await getDB();
+    await this.ensureKnownRevisions(db);
     const pending = await db.getAllFromIndex("syncQueue", "by-status", "PENDING");
     const photos = await db.getAllFromIndex("photoQueue", "by-status", "PENDING");
     const forWr = pending.filter((item) => item.Payload && typeof item.Payload.WR_ID === "string" && item.Payload.WR_ID === workRequestId);
