@@ -33,11 +33,13 @@ function sanitizeName(value: string): string {
 // V106 (Section 156): the bucket bootstrap and the object upload now live in
 // lib/server/object-storage.ts (the WP-3 object-storage seam); this route keeps
 // the same checks, responses and error texts as before.
+// V109 (Section 158): the Supabase-only env pre-check and the local-backend
+// refusal are gone - both storage backends now work end-to-end. Plan files go
+// to the backend chosen by resolveObjectStorage(): the Supabase Storage
+// bucket on Render, the app volume (streamed back through the authorized
+// /api/files route, V108) in the Docker POC profile.
 
 export async function POST(request: NextRequest) {
-  const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
-  if (!url || !key) return reply({ error: "Server storage is not configured (SUPABASE_URL missing)." }, 500);
   if (!authorizeSyncRequest(request)) return reply({ error: "The CAFM CAD API requires a valid token (CAFM_SYNC_TOKEN)." }, 401);
 
   let form: FormData;
@@ -81,7 +83,6 @@ export async function POST(request: NextRequest) {
   }
 
   const storage = resolveObjectStorage();
-  if (storage.kind !== "supabase") return reply({ error: "Server storage is not configured (SUPABASE_URL missing)." }, 500);
   try {
     await storage.ensure();
   } catch (error) {

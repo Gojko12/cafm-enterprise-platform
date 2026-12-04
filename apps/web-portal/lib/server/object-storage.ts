@@ -101,6 +101,13 @@ class LocalFileStorageAdapter implements ObjectStorage {
 }
 
 export function resolveObjectStorage(): ObjectStorage {
+  // V109 (Section 158): CAFM_OBJECT_STORAGE pins the backend explicitly for
+  // mixed profiles. In the Docker POC stack SUPABASE_URL points at a bare
+  // PostgREST serving the DATA path only - without the pin the resolver
+  // below would pick the Supabase Storage adapter and uploads would hit a
+  // PostgREST that has no /storage/v1. Set CAFM_OBJECT_STORAGE=local there;
+  // on Render the variable stays unset and the auto-detection is unchanged.
+  if (process.env.CAFM_OBJECT_STORAGE === "local") return new LocalFileStorageAdapter();
   const url = process.env.SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
   if (url && key) return new SupabaseStorageAdapter(url.replace(/\/+$/, ""), key, "cad-plans", 25 * 1024 * 1024);

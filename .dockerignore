@@ -1,0 +1,19 @@
+# V109 (Section 158): keep the build context small and secrets out.
+node_modules
+**/node_modules
+.git
+**/.git
+.data
+**/.data
+.next
+.next-cloud
+**/.next
+**/.next-cloud
+dist
+**/dist
+apps/web-portal/public/mobile
+apps/web-portal/public/wasm
+.env
+.env.*
+*.local
+cafm-state-backups

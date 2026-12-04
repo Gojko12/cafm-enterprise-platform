@@ -530,4 +530,26 @@
 // metadata operations on the ObjectStorage interface) is deliberately NOT
 // bundled with this change set. The Monday sync-parse fix remains V107.
 // MASTER_SPEC Section 157.
-export const PLATFORM_VERSION = "V108";
+
+// V109 (Section 158) ESA-preparation WP-4, containers: the LOCAL-POC profile
+// from the readiness report becomes runnable code. New production Dockerfile
+// (multi-stage node:20-bookworm-slim, corepack pnpm@9.15.9 per packageManager;
+// build stage runs the same build-cloud gate as Render with the browser
+// tokens baked in as build args, runtime stage starts with the render.yaml
+// command as USER node), .dockerignore, docker-compose.yml (db: postgres:16
+// with pgdata volume and a two-script init - postgres-poc-roles.sql for
+// PostgREST's anon role plus the plain-PG-compatible supabase-v44-blocks.sql,
+// the legacy table-era scripts are NOT mounted; postgrest v12.2; app with the
+// appdata volume at .data and a fetch healthcheck; nginx on port 80 only so a
+// clean machine starts without certificates), nginx/cafm.conf (200m body,
+// 300s timeouts, security headers, commented ESA TLS block), .env.example and
+// docs/DOCKER-START.md (clean-machine start + verification). App-side:
+// resolveObjectStorage() honors CAFM_OBJECT_STORAGE=local (mixed profile -
+// SUPABASE_URL is a bare PostgREST for the DATA path while plan files live on
+// the app volume, streamed by /api/files), and the cad-plans route drops the
+// Supabase-only env pre-check and local-backend refusal: both backends work
+// end to end. The database seam is untouched; a direct node-postgres
+// PgAdapter and the data migration rehearsal are WP-5. The Monday sync-parse
+// fix remains V107.
+// MASTER_SPEC Section 158.
+export const PLATFORM_VERSION = "V109";
