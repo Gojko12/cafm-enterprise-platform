@@ -1792,3 +1792,15 @@ Motivation: the fix reserved since the start of the ESA-preparation program (bum
 Deployment order: 1) node scripts\backup-state.cjs (five OK) 2) npm --prefix apps\web-portal run typecheck, node scripts\check-code-health.cjs 3) node scripts\deploy.cjs "V114 Section 163 sync parse fix" 4) verify: sidebar V114, https://cafm-enterprise-platform.onrender.com/api/health returns 200 "V114", one Phone WR update green. Optional local proof of the fixed banner: docker compose stop app, open the portal (expect the readable restart message instead of the raw json exception), docker compose start app.
 
 Files: lib/cafm-state-request.ts (44), lib/server/database.ts (158), platform-version.ts V114 (6), docs/VERSION-HISTORY.md (+16), MASTER_SPEC Section 163. Web PLATFORM_VERSION V114; mobile unchanged (V38).
+
+## Section 164: mobile shows the technical-completion timestamp (V115, mobile V39)
+
+Motivation: after completing WRs from the phone, the mobile completion banner showed Recorded Time, Checklist and Follow-Up chips but not WHEN the work was technically completed - that timestamp was only visible in the portal's history. Requested live on 2026-12-04.
+
+- apps/mobile-app/src/components/ExecutionHub.tsx (317 lines): (1) the completion banner gains a "Technically completed: <dd.mm.yyyy hh:mm>" chip (formatDateTimeDDMMYYYY from shared-schema) between Recorded Time and Checklist; (2) the completion flow stamps CompletedAt: now on the WR record - the shared-schema analytics lifecycle field that analytics/core.ts and the portal popup already read but no app path ever wrote; (3) the chip's source is wr.CompletedAt ?? the last "78%" activity log entry's createdAt, so WRs completed BEFORE this change (and portal-completed WRs, whose trace texts also mention 78%) display their timestamp immediately.
+- apps/mobile-app/src/version.ts: MOBILE_APP_VERSION V38 -> V39.
+- Web app code unchanged (PLATFORM_VERSION V115 keeps the sidebar/health verification ritual); the mobile PWA ships through the same deploy because scripts/build-cloud.cjs builds it into the portal's public/mobile. No schema change: CompletedAt is an existing optional field, accepted by the save route since it first appeared (analytics-history-seed wrote it, PMWorkRequestPopup preserves it).
+
+Deployment order: 1) node scripts\backup-state.cjs (five OK) 2) npm --prefix apps\web-portal run typecheck, npm --prefix apps\mobile-app run type-check, npm --prefix apps\mobile-app run test, node scripts\check-code-health.cjs 3) node scripts\deploy.cjs "V115 Section 164 mobile technical completion timestamp" 4) verify: portal sidebar V115, /api/health 200 "V115", then on the Phone (after the PWA picks up the update): open a previously completed WR (e.g. today's 2026000054) -> the banner shows "Technically completed: <today's time>"; complete one new WR -> the same chip with the fresh stamp.
+
+Files: apps/mobile-app/src/components/ExecutionHub.tsx (317), apps/mobile-app/src/version.ts V39, platform-version.ts V115 (6), docs/VERSION-HISTORY.md (+11), MASTER_SPEC Section 164. Web PLATFORM_VERSION V115; mobile V39.

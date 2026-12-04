@@ -631,3 +631,14 @@ retrying state request") so the backend's timeout frequency is measurable per
 day instead of anecdotal. Renumbered from the reserved V107 to V114 to keep
 PLATFORM_VERSION monotonic after V108-V113 shipped in the meantime.
 MASTER_SPEC Section 163.
+
+V115 (Section 164) mobile: the WR screen shows when the work was technically
+completed. The ExecutionHub completion banner gains a "Technically completed:
+<date time>" chip next to Recorded Time, and the mobile completion flow now
+stamps the WR record's CompletedAt field (the shared-schema analytics
+lifecycle field, previously only seeded and preserved but never written by
+the app): fresh completions show their exact stamp, records completed before
+this change fall back to their last "78%" activity entry, so existing WRs
+display their timestamp too. Web app code unchanged; ships through the same
+build-cloud deploy (the mobile PWA is served from the portal's /mobile/).
+Mobile V38 -> V39. MASTER_SPEC Section 164.
