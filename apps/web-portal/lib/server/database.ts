@@ -76,9 +76,30 @@ export async function supabaseRequest(storage: SupabaseBackend, query: string, i
     // SQLSTATE 40001 from cafm_save_state surfaces as a conflict, whatever HTTP status the gateway picked.
     if (body.includes("State has changed; reload and resolve the conflict.")) return null;
     if (response.status === 413) throw new Error("The site state is too large for the database API; the Stage B split (per-collection writes) is required.");
-    throw new Error(`Supabase CAFM state request failed (${response.status}); check table, permissions, and configuration.`);
+    throw Object.assign(new Error(`Supabase CAFM state request failed (${response.status}); check table, permissions, and configuration.`), { status: response.status });
   }
   return response.json() as Promise<unknown>;
+}
+
+// V113 (Section 162): the shared PostgREST gateway occasionally answers 504 on
+// the big-site save rpc (observed live on 02-ESOC; transient, self-healing via
+// the mobile retry design). The save rpc is atomic, revision-checked and
+// mutation-id deduped, so one bounded retry can never double-apply: if the
+// first attempt committed but its response was lost, the retry returns the
+// revision conflict (null -> 409) and the client's reload path resolves
+// cleanly. Only gateway blips (502/503/504) are retried, once, after 2 s;
+// every other error surfaces unchanged.
+const GATEWAY_BLIP_STATUSES = new Set([502, 503, 504]);
+
+export async function supabaseRequestWithRetry(storage: SupabaseBackend, query: string, init: RequestInit = {}) {
+  try {
+    return await supabaseRequest(storage, query, init);
+  } catch (error) {
+    const status = error instanceof Error && "status" in error ? (error as { status?: number }).status : undefined;
+    if (status === undefined || !GATEWAY_BLIP_STATUSES.has(status)) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    return supabaseRequest(storage, query, init);
+  }
 }
 
 // V44 database layout: one row per site and per state collection (cafm_blocks + cafm_site_revision).

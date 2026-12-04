@@ -605,3 +605,14 @@ CAFM_STATE_API so the same green-backup ritual covers the local POC
 stack; docs/DOCKER-START.md gains the health verification step and the
 local backup recipe. The Monday sync-parse fix remains V107.
 MASTER_SPEC Section 161.
+
+V113 (Section 162) save-rpc gateway retry: Supabase's shared PostgREST gateway
+occasionally answered 504 on the big-site cafm_save_state call (observed live
+on 02-ESOC: two mobile saves delayed minutes and surfaced the red sync banner
+before the V95/V96 mobile retry stack recovered them), so the route now sends
+the save rpc through supabaseRequestWithRetry: one retry after 2 s on gateway
+blips (502/503/504) only. Double-apply safe: the rpc is atomic,
+revision-checked and mutation-id deduped, so a retry whose first attempt
+actually committed returns the revision conflict (409) and the client's
+reload path resolves cleanly. All other errors, messages and status codes
+are unchanged; reads keep the plain transport. MASTER_SPEC Section 162.

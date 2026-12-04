@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { allowDemoReset, authorizeSyncRequest } from "@/lib/server-auth";
 import { open, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
-import { loadSupabaseRaw, persistenceError, replaceDatabase, resolveBackend, supabaseRequest, type Backend } from "@/lib/server/database";
+import { loadSupabaseRaw, persistenceError, replaceDatabase, resolveBackend, supabaseRequest, supabaseRequestWithRetry, type Backend } from "@/lib/server/database";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 // Bypass Next's optimized barrel cache, which can retain an outdated export table.
@@ -528,7 +528,10 @@ export async function POST(request: Request) {
     if (storage.kind === "supabase") {
       // Atomic per-site save inside Postgres (cafm_save_state): revision check,
       // block replacement and revision bump happen in one transaction.
-      const result = await supabaseRequest(storage, "/rpc/cafm_save_state", {
+      // V113 (Section 162): one bounded retry on gateway blips (502/503/504) -
+      // double-apply safe because the atomic revision-checked rpc returns the
+      // conflict if the first attempt already committed.
+      const result = await supabaseRequestWithRetry(storage, "/rpc/cafm_save_state", {
         method: "POST",
         body: JSON.stringify({ p_site_id: site, p_expected_revision: current?.revision ?? 0, p_new_revision: next.revision, p_blocks: next.state }),
       });
