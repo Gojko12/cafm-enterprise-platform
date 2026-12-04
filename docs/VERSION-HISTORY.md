@@ -665,3 +665,12 @@ loaded backend; and a 409 from the delta POST now retries once with the fresh re
 carried in the error body instead of falling back to the full sync. SyncRequestError now
 carries the parsed error body. Tests: 7 V116/V117 delta cases pass; the 14 pre-existing
 WP-7 failures are unchanged. Mobile V40 -> V41. MASTER_SPEC Section 166.
+V118 (Section 167) delta fast path bootstraps without a stored revision: when the app has
+no known revision for the site (fresh session after an update, before any full sync ever
+succeeded), the single-WR delta POST goes out with revision 0; the route's 409 reply
+carries the server's current revision and pushWorkRequestDelta retries once with it. So
+the first checklist answer after an update uploads as a small delta instead of waiting
+for a full ~3 MB GET that times out at 60s on a loaded backend. On success all same-WR
+PENDING queue items are marked SYNCED (superseded by the latest payload), matching the
+full path's coalescing. Tests: 7 delta cases pass (incl. the revision-0 bootstrap);
+14 pre-existing WP-7 failures unchanged. Mobile V41 -> V42. MASTER_SPEC Section 167.

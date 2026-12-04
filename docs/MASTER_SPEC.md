@@ -1839,8 +1839,31 @@ Nano (60 s GET timeout, V96 60 s backoff). Two fixes, no protocol change:
    route's reply contains the server's current revision, so the delta is retried once with
    that fresh revision instead of dropping to the full sync. Any other error still falls
    back to the full path (queue untouched until confirmed).
+3. Live follow-up (same day): the fast path no longer requires a stored revision at all -
+   with none, it POSTs the delta with revision 0, the route's 409 carries the real
+   revision, and the V117 retry resolves it. So even the FIRST answer after an app
+   update goes out as a small delta, never waiting for a full ~3 MB GET on a loaded
+   backend (this was the observed "60s GET timeout / 2+ min not live" symptom: a fresh
+   session had no persisted revision key yet because no full sync had ever succeeded).
+   On success all same-WR PENDING queue items are marked SYNCED (superseded by the latest
+   payload), exactly like coalescePendingWorkRequestUpdates on the full path.
 
 Tests: new case "retries the delta once with the server's fresh revision on 409 (no full
 sync)" plus the six V116 cases all pass; the 14 pre-existing suite failures (WP-7) are
 unchanged. Versions: PLATFORM_VERSION V116 -> V117, mobile V40 -> V41 (version.ts +
 sw.js cafm-mobile-v41), VERSION-HISTORY entry, this section.
+## Section 167: delta fast path bootstraps without a stored revision (V118, mobile V42)
+
+Live follow-up to Section 166 (04-12-2026 ~18:30): even with V117 deployed, the phone still
+showed "Synchronization timed out after 60s (GET)" and the web popup did not live-refresh,
+because a fresh session had no `revision:<site>` key in syncMetadata yet (no full sync had
+ever succeeded on it), so the delta fast path stayed ineligible and every answer waited
+for a full ~3 MB GET on the loaded Nano. Fix (offline-engine.ts tryDeltaPush): the known
+revision is no longer a hard requirement - with none stored, the delta POST goes out with
+revision 0, the route's 409 carries the server's current revision, and the Section 166
+retry in pushWorkRequestDelta resolves it in one extra round trip. No full GET needed to
+bootstrap. On success all same-WR PENDING queue items are marked SYNCED (superseded by
+the latest payload), exactly like coalescePendingWorkRequestUpdates on the full path.
+Tests: the "no stored revision" case now asserts the delta is used (revision 0 -> 409 ->
+retry) with syncNow never called; all 7 V116-V118 delta cases pass, 14 pre-existing WP-7
+failures unchanged. Versions: PLATFORM_VERSION V117 -> V118, mobile V41 -> V42.

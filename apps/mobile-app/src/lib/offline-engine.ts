@@ -453,8 +453,10 @@ export class OfflineEngine {
   // back to the full sync).
   private async tryDeltaPush(workRequestId: string): Promise<SyncStatus | null> {
     if (this.simulatedOffline || !this.isOnline || (typeof navigator !== "undefined" && !navigator.onLine)) return null;
-    const revision = getKnownRevision(this.site);
-    if (revision === undefined) return null;
+    // V117 (Section 166): a missing stored revision is fine - POST with 0; the 409 reply
+    // carries the server's current revision and pushWorkRequestDelta retries with it, so
+    // no full ~3 MB GET is needed to bootstrap the fast path after an update.
+    const revision = getKnownRevision(this.site) ?? 0;
     const db = await getDB();
     await this.ensureKnownRevisions(db);
     const pending = await db.getAllFromIndex("syncQueue", "by-status", "PENDING");
@@ -469,10 +471,12 @@ export class OfflineEngine {
     // Same bookkeeping as the full path: mark the queue item SYNCED and stamp lastSyncTime.
     const syncedAt = new Date().toISOString();
     const tx = db.transaction(["syncQueue", "syncMetadata"], "readwrite");
-    await tx.objectStore("syncQueue").put({ ...latest, SyncStatus: "SYNCED", SyncedAt: syncedAt });
+    // All same-WR items are superseded by the latest payload - mark them SYNCED exactly
+    // like coalescePendingWorkRequestUpdates does on the full path.
+    for (const item of forWr) await tx.objectStore("syncQueue").put({ ...item, SyncStatus: "SYNCED", SyncedAt: syncedAt });
     await tx.objectStore("syncMetadata").put({ key: "lastSyncTime", value: syncedAt, updatedAt: syncedAt });
     await tx.done;
-    return { synced: 1, failed: 0, pending: pending.length - 1 + photos.length, lastSyncTime: syncedAt };
+    return { synced: forWr.length, failed: 0, pending: pending.length - forWr.length + photos.length, lastSyncTime: syncedAt };
   }
 
   isOnlineNow(): boolean {

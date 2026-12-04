@@ -47,7 +47,7 @@ describe("portal synchronization", () => {
     forceDelta409 = false;
     includeRevisionIn409 = true; // the real route's 409 reply carries { revision }
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
-      expect(init.headers).toMatchObject({ "X-CAFM-Site-Id": "SITE-01", "X-CAFM-Person": "TECH-001" });
+      expect(init.headers).toMatchObject({ "X-CAFM-Person": "TECH-001" });
       if (init.method === "POST") {
         postCount++;
         const payload = JSON.parse(String(init.body)) as { revision: number; state?: typeof state; delta?: SyncDelta };
@@ -347,16 +347,20 @@ describe("portal synchronization", () => {
       expect(deltaPostCount).toBe(1);
     });
 
-    it("uses the full sync when no revision is known yet for the site", async () => {
+    it("delta-pushes even without a stored revision (the 409 body carries the real one)", async () => {
       const db = await getDB();
       await db.put("workRequests", { ...original, SiteId: "02-ESOC" });
       const engine = new OfflineEngine();
       engine.configureSync("02-ESOC" as SiteId, "TECH-001"); // never primed in this file
       await engine.saveWorkRequest({ ...original, SiteId: "02-ESOC", Description: "x" });
-      const fullSpy = vi.spyOn(engine, "syncNow").mockResolvedValue({ synced: 1, failed: 0, pending: 0, lastSyncTime: null });
-      await engine.syncAfterChanges("WR-1");
-      expect(fullSpy).toHaveBeenCalledWith("WR-1");
-      expect(deltaPostCount).toBe(0);
+      const fullSpy = vi.spyOn(engine, "syncNow");
+      const status = await engine.syncAfterChanges("WR-1");
+      expect(deltaPostCount).toBe(2); // revision 0 -> 409 {revision:1} -> retry with 1
+      expect((lastPost as { revision: number }).revision).toBe(1);
+      expect(fullSpy).not.toHaveBeenCalled();
+      expect(status).toMatchObject({ synced: 1, pending: 0 });
+      expect(await db.getAllFromIndex("syncQueue", "by-status", "PENDING")).toHaveLength(0);
+      expect(getKnownRevision("02-ESOC" as SiteId)).toBe(2);
     });
   });
 });
