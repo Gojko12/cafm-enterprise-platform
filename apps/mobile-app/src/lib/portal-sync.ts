@@ -239,6 +239,30 @@ function replaceRequest(state: State, wr: BaseWorkRequest, previous?: BaseWorkRe
   else state.workRequests[index] = wr;
 }
 
+// V116 (Section 165): the revision the app last acknowledged per site - the fast-path
+// GET header and the single-WR delta push both rely on it.
+export function getKnownRevision(site: SiteId): number | undefined {
+  return knownRevisions.get(site);
+}
+
+// V116 (Section 165): single-WR delta fast path. POSTs { revision, delta } carrying only
+// the changed work request plus the mobileMutationIds bookkeeping, so a checklist answer
+// on the phone uploads a few KB instead of the full ~3 MB site state. The server pipeline
+// is untouched (Stage B delta resolution, revision check, cafm_save_state). Any failure
+// (409 stale revision, network, validation) throws - the caller falls back to the full
+// sync, and nothing is marked synced until the server answers.
+export async function pushWorkRequestDelta(
+  site: SiteId, person: string, revision: number,
+  wr: Record<string, unknown>, mutationIds: string[], signal?: AbortSignal,
+): Promise<number> {
+  const saved = await request(site, person, "POST", {
+    revision,
+    delta: { workRequests: [wr], deletedWrIds: [], collections: { mobileMutationIds: mutationIds } },
+  }, signal);
+  knownRevisions.set(site, saved.revision);
+  return saved.revision;
+}
+
 export async function synchronizePortal(
   db: IDBPDatabase<MobileAppDB>, site: SiteId, person: string,
   queued: SyncQueueEntry[], photos: OfflinePhotoQueueEntry[], signal?: AbortSignal,

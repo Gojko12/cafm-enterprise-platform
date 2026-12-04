@@ -1,11 +1,14 @@
 "use client";
 
+import { useEffect } from "react";
 import type { BaseWorkRequest } from "@cafm/shared-schema";
-import { useCafmStore } from "@/lib/cafm-store";
+import { setLiveWatch, useCafmStore } from "@/lib/cafm-store";
 import { getChecklistFinding, getChecklistSteps } from "@/lib/wr-signals";
 
 export function WRChecklistReview({ wr }: { wr: BaseWorkRequest }) {
   const { data } = useCafmStore();
+  // V116 (Section 165): while this review is open, poll at 1s so mobile answers appear live.
+  useEffect(() => { setLiveWatch(true); return () => setLiveWatch(false); }, []);
   const steps = getChecklistSteps(wr, data);
   const rows = new Map(steps.map((step) => [step.StepId, step.Title]));
   for (const step of wr.todoSteps ?? []) rows.set(step.id, step.title);

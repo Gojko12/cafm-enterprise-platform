@@ -23,6 +23,14 @@ import { demoResetEnabled } from "./feature-flags";
 export { stateRequest } from "./cafm-state-request";
 export { useActiveUserPermissions } from "./active-user-permissions";
 export { getEffectiveCraftpersonShift } from "./craftperson-shifts";
+// V116 (Section 165): live-watch mode. While at least one watcher component (WR detail /
+// checklist review / activity timeline / step execution) is mounted, the revision
+// fast-path poll runs every 1000 ms instead of 2500 ms so a technician's mobile answers
+// appear within 1-2 s. Refcounted so overlapping watchers are safe.
+let liveWatchCount = 0;
+export function setLiveWatch(active: boolean): void {
+  liveWatchCount = Math.max(0, liveWatchCount + (active ? 1 : -1));
+}
 export type { DemoData, ExtractedDesk, TradeRoleMapping, SiteRoleMapping } from "./cafm-data";
 
 export { ASSIGNMENT_ROLES, TRADE_ASSIGNMENT_ROLES, SITE_ASSIGNMENT_ROLES, ROLE_LABELS, seedSiteData } from "./demo-seed";
@@ -456,14 +464,18 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
       }, delay);
     };
     const run = () => { if (document.visibilityState === "visible") void sync(); };
-    const interval = window.setInterval(run, 2500);
+    // V116 (Section 165): same cheap revision fast-path GET, just re-scheduled at 1000 ms
+    // while live-watch is active; default 2500 ms behavior is unchanged otherwise.
+    let pollTimer: number | null = null;
+    const schedulePoll = () => { pollTimer = window.setTimeout(() => { run(); schedulePoll(); }, liveWatchCount > 0 ? 1000 : 2500); };
+    schedulePoll();
     window.addEventListener("focus", run);
     document.addEventListener("visibilitychange", run);
     return () => {
       active = false;
       schedulePush.current = () => {};
       if (pushTimer.current !== null) { window.clearTimeout(pushTimer.current); pushTimer.current = null; }
-      window.clearInterval(interval);
+      if (pollTimer !== null) { window.clearTimeout(pollTimer); pollTimer = null; }
       window.removeEventListener("focus", run);
       document.removeEventListener("visibilitychange", run);
     };

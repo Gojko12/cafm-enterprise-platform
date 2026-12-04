@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import type { BaseWorkRequest } from "@cafm/shared-schema";
+import { setLiveWatch } from "@/lib/cafm-store";
 import { PhotoCapture, PhotoThumbs } from "../common/PhotoCapture";
 
 type Step = NonNullable<BaseWorkRequest["todoSteps"]>[number];
@@ -21,7 +22,8 @@ export function TechnicianStepExecution({ step, actor, actorRole, update }: {
   const [reading, setReading] = useState(false);
   const [error, setError] = useState("");
   const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  // V116 (Section 165): while this step is open on a leader's screen, poll at 1s.
+  useEffect(() => { mounted.current = true; setLiveWatch(true); return () => { mounted.current = false; setLiveWatch(false); }; }, []);
   const begin = () => {
     setBaseline(step); setCompleted(step.completed);
     setFinding(step.isFavourable === undefined ? "" : step.isFavourable ? "yes" : "no");

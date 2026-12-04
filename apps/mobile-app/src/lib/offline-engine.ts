@@ -1,6 +1,6 @@
 import { getDB } from "./db.js";
 import { BaseWorkRequest, Building, Floor, Room, Equipment, SiteId } from "@cafm/shared-schema";
-import { stable, synchronizePortal } from "./portal-sync";
+import { getKnownRevision, pushWorkRequestDelta, stable, synchronizePortal } from "./portal-sync";
 
 /**
  * Generate UUID v4
@@ -424,7 +424,44 @@ export class OfflineEngine {
   }
 
   async syncAfterChanges(workRequestId?: string): Promise<SyncStatus> {
+    // V116 (Section 165): an online single-WR answer push goes through the delta fast
+    // path (a few KB instead of the full ~3 MB state). Any failure - or any condition
+    // not met - falls back to the full sync below; the queue stays PENDING until the
+    // server confirms, so there is no data loss and no double-apply.
+    if (workRequestId && !this.syncInProgress) {
+      try {
+        const fast = await this.tryDeltaPush(workRequestId);
+        if (fast) return fast;
+      } catch { /* fall back to the full sync path */ }
+    }
     return this.syncNow(workRequestId);
+  }
+
+  // V116 (Section 165): returns a completed SyncStatus when the delta push succeeded,
+  // null when the fast path does not apply (offline, unknown revision, anything else
+  // queued, photos for this WR), and throws on any server/network error (caller falls
+  // back to the full sync).
+  private async tryDeltaPush(workRequestId: string): Promise<SyncStatus | null> {
+    if (this.simulatedOffline || !this.isOnline || (typeof navigator !== "undefined" && !navigator.onLine)) return null;
+    const revision = getKnownRevision(this.site);
+    if (revision === undefined) return null;
+    const db = await getDB();
+    const pending = await db.getAllFromIndex("syncQueue", "by-status", "PENDING");
+    const photos = await db.getAllFromIndex("photoQueue", "by-status", "PENDING");
+    const forWr = pending.filter((item) => item.Payload && typeof item.Payload.WR_ID === "string" && item.Payload.WR_ID === workRequestId);
+    if (forWr.length === 0) return null;
+    if (pending.some((item) => !item.Payload || item.Payload.WR_ID !== workRequestId)) return null;
+    if (pending.some((item) => item.MutationType !== "WR_UPDATE" && item.MutationType !== "WR_ASSIGNMENT")) return null;
+    if (photos.some((item) => item.WR_ID === workRequestId)) return null;
+    const latest = forWr.slice().sort((a, b) => a.CreatedAt.localeCompare(b.CreatedAt) || a.QueueId.localeCompare(b.QueueId)).at(-1)!;
+    await pushWorkRequestDelta(this.site, this.person, revision, latest.Payload as Record<string, unknown>, [latest.QueueId]);
+    // Same bookkeeping as the full path: mark the queue item SYNCED and stamp lastSyncTime.
+    const syncedAt = new Date().toISOString();
+    const tx = db.transaction(["syncQueue", "syncMetadata"], "readwrite");
+    await tx.objectStore("syncQueue").put({ ...latest, SyncStatus: "SYNCED", SyncedAt: syncedAt });
+    await tx.objectStore("syncMetadata").put({ key: "lastSyncTime", value: syncedAt, updatedAt: syncedAt });
+    await tx.done;
+    return { synced: 1, failed: 0, pending: pending.length - 1 + photos.length, lastSyncTime: syncedAt };
   }
 
   isOnlineNow(): boolean {

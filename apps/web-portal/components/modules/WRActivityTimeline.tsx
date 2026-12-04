@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { formatDateTimeDDMMYYYY } from "@cafm/shared-schema";
 import type { BaseWorkRequest } from "@cafm/shared-schema";
-import { useCafmStore } from "@/lib/cafm-store";
+import { setLiveWatch, useCafmStore } from "@/lib/cafm-store";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
 import { useApp } from "@/lib/hooks/useApp";
 import { newestFirst } from "@/lib/history-order";
@@ -15,6 +15,8 @@ export function WRActivityTimeline({ workRequest, actingRole }: { workRequest: B
   const actorId = currentUser?.UserId ?? "current-user";
   const actorName = currentUser?.DisplayName ?? "Current user";
   const actorRole = workRequest.WR_Type === "LJ" ? actingRole ?? activeLJRole ?? currentRole : currentRole;
+  // V116 (Section 165): while this timeline is open, poll at 1s so mobile answers appear live.
+  useEffect(() => { setLiveWatch(true); return () => setLiveWatch(false); }, []);
   const [filter, setFilter] = useState<"all" | "comment" | "log">("all");
   const [text, setText] = useState("");
   const [editing, setEditing] = useState<string | null>(null);

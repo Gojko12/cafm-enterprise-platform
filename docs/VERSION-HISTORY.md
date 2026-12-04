@@ -642,3 +642,18 @@ this change fall back to their last "78%" activity entry, so existing WRs
 display their timestamp too. Web app code unchanged; ships through the same
 build-cloud deploy (the mobile PWA is served from the portal's /mobile/).
 Mobile V38 -> V39. MASTER_SPEC Section 164.
+V116 (Section 165) live checklist visibility: mobile single-WR delta sync + web
+live-watch polling. Mobile: portal-sync.ts gains getKnownRevision() and
+pushWorkRequestDelta() (POST { revision, delta } with one changed work request plus
+mobileMutationIds bookkeeping - a few KB instead of the full ~3 MB state); the engine's
+syncAfterChanges(wrId) uses that fast path only when online, a revision is known, the
+pending queue holds only WR_UPDATE/WR_ASSIGNMENT mutations for that one WR and no photos
+for it; any failure (409/network/validation) falls back to the existing full sync, queue
+kept PENDING until confirmed. Offline behavior unchanged. Web: cafm-store.tsx gains a
+refcounted setLiveWatch() - while a watcher component (WRChecklistReview,
+WRActivityTimeline, TechnicianStepExecution) is mounted, the same cheap revision
+fast-path poll runs every 1000 ms instead of 2500 ms, so a technician's Yes/No answer
+shows on the leader's screen within 1-2 s. Zero server route changes (Stage B delta
+protocol from Section 96 reused as-is). Tests: 6 new V116 cases in portal-sync.test.ts
+pass; the 14 pre-existing suite failures (WP-7) are unchanged. Mobile V39 -> V40.
+MASTER_SPEC Section 165.

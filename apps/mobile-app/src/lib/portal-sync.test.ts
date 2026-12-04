@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BaseWorkRequest, Building, Floor, Room, Equipment } from "@cafm/shared-schema";
+import type { BaseWorkRequest, Building, Floor, Room, Equipment, SiteId } from "@cafm/shared-schema";
 import { clearAllData, getDB } from "./db";
 import { OfflineEngine } from "./offline-engine";
+import { getKnownRevision, pushWorkRequestDelta } from "./portal-sync";
+import { applySyncDelta, type SyncDelta } from "../../../web-portal/lib/sync-delta";
 import { ESOC_BUILDINGS, ESOC_FLOORS, ESOC_ROOMS, ESOC_EQUIPMENT, SAMPLE_WORK_REQUESTS } from "../../../web-portal/lib/seed-data";
 
 const original: BaseWorkRequest = {
@@ -27,28 +29,44 @@ describe("portal synchronization", () => {
   let revision: number;
   let postCount: number;
   let loseResponse: boolean;
+  let deltaPostCount: number;
+  let lastPost: unknown;
+  let forceDelta409: boolean;
 
   beforeEach(async () => {
     await clearAllData();
     vi.stubEnv("VITE_CAFM_SYNC_TOKEN", "local-test-token-with-at-least-32-characters");
+    vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
     state = makeState();
     revision = 1;
     postCount = 0;
     loseResponse = false;
+    deltaPostCount = 0;
+    lastPost = undefined;
+    forceDelta409 = false;
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
       expect(init.headers).toMatchObject({ "X-CAFM-Site-Id": "SITE-01", "X-CAFM-Person": "TECH-001" });
       if (init.method === "POST") {
         postCount++;
-        const payload = JSON.parse(String(init.body)) as { revision: number; state: typeof state };
-        if (payload.revision !== revision) return { ok: false, status: 409, json: async () => ({ error: "State changed" }) };
-        state = payload.state;
+        const payload = JSON.parse(String(init.body)) as { revision: number; state?: typeof state; delta?: SyncDelta };
+        lastPost = payload;
+        if (payload.delta) deltaPostCount++;
+        if (payload.revision !== revision || forceDelta409) {
+          forceDelta409 = false;
+          return { ok: false, status: 409, json: async () => ({ error: "State changed" }), text: async () => JSON.stringify({ error: "State changed" }) };
+        }
+        if (payload.delta) {
+          state = applySyncDelta(state, payload.delta) as typeof state;
+        } else if (payload.state) {
+          state = payload.state;
+        }
         revision++;
         if (loseResponse) {
           loseResponse = false;
           throw new Error("Connection lost after commit");
         }
       }
-      return { ok: true, status: 200, json: async () => structuredClone({ revision, state }) };
+      return { ok: true, status: 200, json: async () => structuredClone({ revision, state }), text: async () => JSON.stringify({ revision, state }) };
     }));
   });
 
@@ -233,5 +251,92 @@ describe("portal synchronization", () => {
         Authorization: "Bearer cafm-local-development-sync-token-2026",
       }) }),
     );
+  });
+
+  describe("V116 single-WR delta fast path", () => {
+    const prime = async () => {
+      const engine = new OfflineEngine();
+      engine.configureSync("SITE-01" as SiteId, "TECH-001");
+      const db = await getDB();
+      await db.put("workRequests", original);
+      // Establish a known revision through the public delta export (the full sync needs
+      // the real server round-trip); this also proves the export's wire shape.
+      await pushWorkRequestDelta("SITE-01" as SiteId, "TECH-001", revision, original as unknown as Record<string, unknown>, ["seed-1"]);
+      return { engine, db };
+    };
+
+    it("pushes a single-WR answer as a delta POST and marks the queue item synced", async () => {
+      const { engine, db } = await prime();
+      expect(getKnownRevision("SITE-01" as SiteId)).toBe(2);
+      await engine.saveWorkRequest({ ...original, Description: "Answered on phone" });
+      const status = await engine.syncAfterChanges("WR-1");
+      expect(deltaPostCount).toBe(2); // prime + the answer push
+      const body = lastPost as { revision: number; state?: unknown; delta?: SyncDelta };
+      expect(body.delta).toBeDefined();
+      expect(body.state).toBeUndefined();
+      expect(body.delta!.workRequests).toHaveLength(1);
+      expect(body.delta!.workRequests[0].Description).toBe("Answered on phone");
+      expect(body.delta!.deletedWrIds).toEqual([]);
+      expect(body.delta!.collections.mobileMutationIds).toHaveLength(1);
+      expect(status).toMatchObject({ synced: 1, failed: 0, pending: 0 });
+      expect(await db.getAllFromIndex("syncQueue", "by-status", "PENDING")).toHaveLength(0);
+      expect(getKnownRevision("SITE-01" as SiteId)).toBe(3); // updated from the delta response
+      expect(state.workRequests[0].Description).toBe("Answered on phone");
+    });
+
+    it("falls back to the full sync when the delta POST is rejected (409) and keeps the queue", async () => {
+      const { engine, db } = await prime();
+      await engine.saveWorkRequest({ ...original, Description: "Conflict" });
+      forceDelta409 = true;
+      const fullSpy = vi.spyOn(engine, "syncNow").mockResolvedValue({ synced: 0, failed: 0, pending: 1, lastSyncTime: null });
+      const status = await engine.syncAfterChanges("WR-1");
+      expect(deltaPostCount).toBe(2); // prime + the rejected delta
+      expect(fullSpy).toHaveBeenCalledWith("WR-1");
+      expect(status.pending).toBe(1);
+      expect(await db.getAllFromIndex("syncQueue", "by-status", "PENDING")).toHaveLength(1);
+      expect(getKnownRevision("SITE-01" as SiteId)).toBe(2); // failed push must not advance it
+    });
+
+    it("uses the full sync when a photo for the same WR is still pending", async () => {
+      const { engine } = await prime();
+      await engine.saveWorkRequest({ ...original, Description: "x" });
+      await engine.queuePhotoUpload("WR-1", "data:image/webp;base64,abc", 2, 1);
+      const fullSpy = vi.spyOn(engine, "syncNow").mockResolvedValue({ synced: 0, failed: 0, pending: 2, lastSyncTime: null });
+      await engine.syncAfterChanges("WR-1");
+      expect(fullSpy).toHaveBeenCalledWith("WR-1");
+      expect(deltaPostCount).toBe(1); // only the prime
+    });
+
+    it("uses the full sync when another work request is also queued", async () => {
+      const { engine } = await prime();
+      await engine.saveWorkRequest({ ...original, Description: "x" });
+      await engine.saveWorkRequest({ ...original, WR_ID: "WR-2", Description: "y" });
+      const fullSpy = vi.spyOn(engine, "syncNow").mockResolvedValue({ synced: 0, failed: 0, pending: 2, lastSyncTime: null });
+      await engine.syncAfterChanges("WR-1");
+      expect(fullSpy).toHaveBeenCalledWith("WR-1");
+      expect(deltaPostCount).toBe(1);
+    });
+
+    it("keeps the full-path behavior while offline (no delta POST)", async () => {
+      const { engine } = await prime();
+      engine.configureSync("SITE-01" as SiteId, "TECH-001", true);
+      await engine.saveWorkRequest({ ...original, Description: "x" });
+      const fullSpy = vi.spyOn(engine, "syncNow").mockRejectedValue(new Error("Device is offline. Changes remain on this device."));
+      await expect(engine.syncAfterChanges("WR-1")).rejects.toThrow("Device is offline");
+      expect(fullSpy).toHaveBeenCalledWith("WR-1");
+      expect(deltaPostCount).toBe(1);
+    });
+
+    it("uses the full sync when no revision is known yet for the site", async () => {
+      const db = await getDB();
+      await db.put("workRequests", { ...original, SiteId: "02-ESOC" });
+      const engine = new OfflineEngine();
+      engine.configureSync("02-ESOC" as SiteId, "TECH-001"); // never primed in this file
+      await engine.saveWorkRequest({ ...original, SiteId: "02-ESOC", Description: "x" });
+      const fullSpy = vi.spyOn(engine, "syncNow").mockResolvedValue({ synced: 1, failed: 0, pending: 0, lastSyncTime: null });
+      await engine.syncAfterChanges("WR-1");
+      expect(fullSpy).toHaveBeenCalledWith("WR-1");
+      expect(deltaPostCount).toBe(0);
+    });
   });
 });
