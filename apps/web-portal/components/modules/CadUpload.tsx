@@ -71,8 +71,8 @@ export function CadUpload({ floor }: { floor: Floor }) {
           planForm.append("levelName", floor.LevelName);
           planForm.append("uploadedBy", activePerson);
           const planResponse = await fetch("/api/cad-plans", { method: "POST", headers: apiAuthHeaders(), body: planForm });
-          const planResult: { storagePath?: string; publicUrl?: string; sizeBytes?: number; format?: CadPlan["format"]; fileName?: string; error?: string } = await planResponse.json();
-          if (planResponse.ok && planResult.storagePath && planResult.publicUrl && planResult.format) {
+          const planResult: { storagePath?: string; sizeBytes?: number; format?: CadPlan["format"]; fileName?: string; error?: string } = await planResponse.json();
+          if (planResponse.ok && planResult.storagePath && planResult.format) {
             newPlan = {
               id: crypto.randomUUID(),
               siteId: activeSiteId,
@@ -81,7 +81,6 @@ export function CadUpload({ floor }: { floor: Floor }) {
               format: planResult.format,
               fileName: planResult.fileName ?? file.name,
               storagePath: planResult.storagePath,
-              publicUrl: planResult.publicUrl,
               sizeBytes: planResult.sizeBytes ?? file.size,
               uploadedBy: activePerson,
               uploadedAt: new Date().toISOString(),

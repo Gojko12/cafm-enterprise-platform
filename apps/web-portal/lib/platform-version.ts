@@ -512,4 +512,22 @@
 // clients to /api/files, retires public URLs and wires BIM storage through the
 // same seam. The Monday sync-parse fix moves to V107.
 // MASTER_SPEC Section 156.
-export const PLATFORM_VERSION = "V106";
+
+// V108 (Section 157) ESA-preparation WP-3, phase 2b: plan files stream through
+// the authorized /api/files/[...path] route (token-gated GET via the
+// ObjectStorage seam, both backends; deployed as part of this change set, the
+// route is inert until clients use it). New client helper lib/plan-file.ts
+// fetches the bytes with the Authorization header and hands out cached
+// object URLs (plans are immutable, storage paths end in a UUID), because
+// <img>/SVG/anchors cannot send headers. CadPlanLayer and CadPlanManager
+// render, align and open drawings through the helper; CadUpload and the
+// cad-plans route stop requiring/returning the public bucket URL, and the
+// state schema makes publicUrl optional: the public-bucket finding from the
+// readiness report is closed. Records saved before this change keep their
+// publicUrl as a legacy fallback. BIM storage (.data/bim) is already
+// private-by-default and token-gated; its remaining durability gap (ephemeral
+// disk) is fixed by the WP-4 Docker volume, so its seam wiring (needs list/
+// metadata operations on the ObjectStorage interface) is deliberately NOT
+// bundled with this change set. The Monday sync-parse fix remains V107.
+// MASTER_SPEC Section 157.
+export const PLATFORM_VERSION = "V108";

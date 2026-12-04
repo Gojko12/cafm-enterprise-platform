@@ -253,7 +253,7 @@ const stateSchema = z.object({
   cadPlans: z.array(z.object({
     id: z.string().min(1), siteId: z.string().min(1), buildingId: z.string().min(1), levelName: z.string().min(1),
     format: z.enum(["dxf", "pdf", "png", "jpg"]), fileName: z.string().min(1),
-    storagePath: z.string().min(1), publicUrl: z.string().min(1), sizeBytes: z.number().nonnegative(),
+    storagePath: z.string().min(1), publicUrl: z.string().min(1).optional(), sizeBytes: z.number().nonnegative(),
     uploadedBy: z.string().min(1), uploadedAt: z.string().min(1),
     transform: z.object({ offsetX: z.number(), offsetY: z.number(), scale: z.number().positive() }),
     status: z.enum(["active", "superseded"]),

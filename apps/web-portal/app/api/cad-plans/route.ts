@@ -95,9 +95,11 @@ export async function POST(request: NextRequest) {
     return reply({ error: error instanceof Error ? error.message : "The upload to storage failed." }, 502);
   }
 
+  // V108 (Section 157): the public bucket URL is retired from the upload
+  // response; clients read the file through the authorized /api/files route
+  // with the internal storage path. Existing records keep their publicUrl.
   return reply({
     storagePath: objectPath,
-    publicUrl: storage.publicUrl(objectPath),
     sizeBytes: bytes.length,
     format,
     fileName: file.name,

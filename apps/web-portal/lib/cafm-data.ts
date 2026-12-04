@@ -66,7 +66,8 @@ export interface CadPlan {
   format: "dxf" | "pdf" | "png" | "jpg";
   fileName: string;
   storagePath: string;
-  publicUrl: string;
+  /** V108 (Section 157): retired public bucket URL; only pre-2b records still carry it (fallback). */
+  publicUrl?: string;
   sizeBytes: number;
   uploadedBy: string;
   uploadedAt: string;

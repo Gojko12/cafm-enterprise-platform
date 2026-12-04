@@ -18,7 +18,7 @@ export interface ObjectStorage {
   /** Stores bytes under an internal storage path; throws a user-facing error message on failure. */
   put(storagePath: string, bytes: Uint8Array<ArrayBuffer>, contentType: string): Promise<void>;
   /** Reads bytes back, or null when the object does not exist (phase 2b: the /api/files route). */
-  get(storagePath: string): Promise<Uint8Array | null>;
+  get(storagePath: string): Promise<Uint8Array<ArrayBuffer> | null>;
   /** Removes the object; a missing object is not an error. */
   delete(storagePath: string): Promise<void>;
   /** Transitional 2a compatibility: the direct read URL (Supabase only; local storage is private-by-default). */

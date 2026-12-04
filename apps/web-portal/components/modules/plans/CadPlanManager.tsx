@@ -7,6 +7,7 @@ import { apiAuthHeaders } from "@/lib/api-auth";
 import { useCafmStore } from "@/lib/cafm-store";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
 import { fetchAndRenderDxf, type PlanTransform } from "@/components/modules/plans/CadPlanLayer";
+import { openPlanFile, planFileUrl } from "@/lib/plan-file";
 
 /**
  * V83 (Section 133): the "Plan" button on the Floor Plans page. Uploads a
@@ -73,8 +74,8 @@ export function CadPlanManager({
       form.append("levelName", floor.LevelName);
       form.append("uploadedBy", activePerson);
       const response = await fetch("/api/cad-plans", { method: "POST", headers: apiAuthHeaders(), body: form });
-      const result: { storagePath?: string; publicUrl?: string; sizeBytes?: number; format?: CadPlan["format"]; fileName?: string; error?: string } = await response.json();
-      if (!response.ok || !result.storagePath || !result.publicUrl || !result.format) {
+      const result: { storagePath?: string; sizeBytes?: number; format?: CadPlan["format"]; fileName?: string; error?: string } = await response.json();
+      if (!response.ok || !result.storagePath || !result.format) {
         setStatus(result.error ?? "The upload failed. Please try again.");
         return;
       }
@@ -82,7 +83,8 @@ export function CadPlanManager({
       let detail = "";
       if (result.format === "dxf") {
         try {
-          const rendered = await fetchAndRenderDxf(planId, result.publicUrl);
+          const fileUrl = await planFileUrl({ id: planId, storagePath: result.storagePath });
+          const rendered = await fetchAndRenderDxf(planId, fileUrl);
           if (rendered.entityCount === 0) detail = " Stored, but no drawable entities were found in the DXF.";
           else detail = ` Drawing loaded: ${rendered.entityCount} elements, units: ${rendered.unitName}.`;
         } catch (error) {
@@ -99,7 +101,6 @@ export function CadPlanManager({
         format: result.format,
         fileName: result.fileName ?? file.name,
         storagePath: result.storagePath,
-        publicUrl: result.publicUrl,
         sizeBytes: result.sizeBytes ?? file.size,
         uploadedBy: activePerson,
         uploadedAt: now,
@@ -169,7 +170,7 @@ export function CadPlanManager({
     if (!activePlan) return;
     if (activePlan.format === "dxf") {
       try {
-        const rendered = await fetchAndRenderDxf(activePlan.id, activePlan.publicUrl);
+        const rendered = await fetchAndRenderDxf(activePlan.id, await planFileUrl(activePlan));
         const drawingWidth = rendered.maxX - rendered.minX;
         const drawingHeight = rendered.maxY - rendered.minY;
         if (drawingWidth <= 0 || drawingHeight <= 0) {
@@ -279,9 +280,13 @@ export function CadPlanManager({
                       Align plan
                     </button>
                     {activePlan.format === "pdf" && (
-                      <a href={activePlan.publicUrl} target="_blank" rel="noreferrer" className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 font-medium hover:bg-gray-50">
+                      <button
+                        type="button"
+                        onClick={() => void openPlanFile(activePlan)}
+                        className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 font-medium hover:bg-gray-50"
+                      >
                         Open plan ↗
-                      </a>
+                      </button>
                     )}
                     <button type="button" onClick={() => fileInput.current?.click()} disabled={busy} className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 font-medium hover:bg-gray-50 disabled:opacity-50">
                       {busy ? "Uploading…" : "Replace plan"}
