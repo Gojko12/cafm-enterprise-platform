@@ -40,6 +40,8 @@ docker compose logs -f app
 4. Tokened state read succeeds (insert your CAFM_SYNC_TOKEN):
    `curl.exe "http://localhost/api/cafm-state?siteId=02-ESOC" -H "Authorization: Bearer <CAFM_SYNC_TOKEN>"`
    A fresh database starts EMPTY (no sites) - that is correct. WP-5 is the migration rehearsal that copies the live Supabase data in.
+5. Health endpoint (V112): `curl.exe http://localhost/api/health`
+   Expected: HTTP 200 with `"status":"ok"`, `"version":"V112"` or later, uptime and the database/token checks. 503 = degraded: read `checks` for the reason.
 
 ## 4. Day-2 commands
 
@@ -53,6 +55,7 @@ docker compose logs -f app
 
 - Database: `docker compose exec db pg_dump -U cafm cafm > cafm-backup.sql`
 - Files: the `appdata` volume (plan/BIM files). Copy it out with your preferred method; keep backups OUTSIDE the repo.
+- Full state backup through the API (V112): the standard backup script also covers the local stack - point it here with the POC token: `$env:CAFM_STATE_API = "http://localhost/api/cafm-state"; $env:CAFM_SYNC_TOKEN = "<POC token>"; node scripts\backup-state.cjs` (clear `$env:CAFM_STATE_API` afterwards so backups hit the live API again).
 
 ## 6. TLS (ESA shape)
 

@@ -13,7 +13,11 @@ const path = require("node:path");
 const https = require("node:https");
 const crypto = require("node:crypto");
 
-const API = "https://cafm-enterprise-platform.onrender.com/api/cafm-state";
+// V112 (Section 161): CAFM_STATE_API optionally points the backup at another
+// deployment of the same API - the local POC stack (http://localhost/api/cafm-state
+// with the .env POC token in CAFM_SYNC_TOKEN). Unset = the live Render API,
+// exactly as before.
+const API = process.env.CAFM_STATE_API || "https://cafm-enterprise-platform.onrender.com/api/cafm-state";
 const SITES = ["01-ESTEC", "02-ESOC", "03-HQ", "04-ESRIN", "05-ESAC"];
 const token = (process.env.CAFM_SYNC_TOKEN || process.argv[2] || "").trim();
 if (token) console.log(`token: provided, ${token.length} chars (trimmed)`);

@@ -12,6 +12,9 @@
 import type { SiteId } from "@cafm/shared-schema";
 import { authorizeSyncRequest } from "@/lib/server-auth";
 import { resolveGovernanceActor, type GovernanceActor, type GovernanceRegistry } from "@/lib/governance-actor";
+// V112 (Section 161): observe logging moves to the structured logger
+// (correlation IDs included); message texts unchanged.
+import { log } from "@/lib/server/logging";
 
 export interface ActorContext {
   /** Claimed actor id (X-CAFM-Actor-Id); the mobile app sends only X-CAFM-Person. */
@@ -81,7 +84,7 @@ export function resolveRequestActor(request: Request, site: SiteId, current: Gov
     if (strictActorMode() && current) {
       rejection = "Unknown actor: the site registry does not verify this person (CAFM_STRICT_ACTOR).";
     } else {
-      console.warn("Unverified actor write attempt", { site, actorId, bootstrap: !current });
+      log.warn("Unverified actor write attempt", { site, actorId, bootstrap: !current }, request);
     }
   }
   return { actorId, actor: localActor, globalActor, auditName: localActor?.name || context?.personName || "Web Portal", rejection };
@@ -92,5 +95,5 @@ export function observeReadActor(request: Request, site: SiteId, state: Governan
   const context = DevTokenAuthAdapter.authenticate(request, site);
   if (!context) return;
   if (state && resolveGovernanceActor(state, site, context.actorId || context.personName)) return;
-  console.warn("Unverified actor read", { site, actorId: context.actorId, claimedPerson: context.personName });
+  log.warn("Unverified actor read", { site, actorId: context.actorId, claimedPerson: context.personName }, request);
 }

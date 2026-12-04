@@ -19,6 +19,11 @@ import { acquireWriteLock } from "@/lib/state-write-lock";
 import { migrateFeatureMatrix } from "@/lib/feature-migration";
 import { migrateWorkRequestTargetKeys } from "@/lib/wr-target-repair";
 import { hasInvalidLockedOverrides, validateGovernance } from "@/lib/wr-governance";
+// V112 (Section 161): WP-6 ops readiness - structured logging (correlation
+// IDs come from middleware.ts) and observe-mode EquipmentSchema drift
+// detection on every state save.
+import { log } from "@/lib/server/logging";
+import { observeEquipmentState } from "@/lib/server/equipment-check";
 import { applySyncDelta } from "@/lib/sync-delta";
 import { observeReadActor, resolveRequestActor } from "@/lib/server/actor";
 
@@ -425,7 +430,7 @@ export async function GET(request: Request) {
     if (current) response.headers.set("X-CAFM-State-Bytes", String(Buffer.byteLength(JSON.stringify(current.state))));
     return response;
   } catch (error) {
-    console.error("Could not read CAFM state", error);
+    log.error("Could not read CAFM state", { error: error instanceof Error ? error.message : String(error) }, request);
     return reply(request, { error: "Could not read the persisted CAFM state." }, 500);
   }
 }
@@ -501,15 +506,21 @@ export async function POST(request: Request) {
     if (current && !forceReset) {
       const violation = validateGovernance(current.state, merged, site, actorId, parsed.data.governanceProof, globalActor);
       if (violation) {
-        console.warn("Governance rejection", { site, actorId, violation, revision: current.revision });
+        log.warn("Governance rejection", { site, actorId, violation, revision: current.revision }, request);
         return reply(request, { error: violation, details: { site, revision: current.revision, actorId } }, 403);
       }
     }
     const next = { revision: (current?.revision ?? 0) + 1, state: reconcileAssurance(recordBlueprintRevisions(current?.state, merged, actor.auditName)) };
+    // V112 (Section 161): observe-mode strict equipment validation on the state
+    // about to be persisted (the shared-schema EquipmentSchema the mobile app
+    // enforces). Logged, never rejected; enforcement is a one-line flip once
+    // the drift counts stay zero across all sites.
+    const equipmentDrift = observeEquipmentState(next.state);
+    if (equipmentDrift.length) log.warn("Equipment schema drift (observe mode)", { site, count: equipmentDrift.length, sample: equipmentDrift.slice(0, 3) }, request);
     if (current && !forceReset) {
       const violation = validateGovernance(current.state, next.state, site, actorId, parsed.data.governanceProof, globalActor);
       if (violation) {
-        console.warn("Governance rejection after merge", { site, actorId, violation, revision: current.revision });
+        log.warn("Governance rejection after merge", { site, actorId, violation, revision: current.revision }, request);
         return reply(request, { error: violation, details: { site, revision: current.revision, actorId } }, 403);
       }
     }
@@ -543,15 +554,15 @@ export async function POST(request: Request) {
     response.headers.set("X-CAFM-Upload-Bytes", String(Buffer.byteLength(text)));
     return response;
   } catch (error) {
-    console.error("Could not persist CAFM state", error);
+    log.error("Could not persist CAFM state", { error: error instanceof Error ? error.message : String(error) }, request);
     return reply(request, { error: persistenceError(error) }, 500);
   } finally {
-    if (temporary) await unlink(temporary).catch((error) => console.error("Could not remove temporary state file", error));
+    if (temporary) await unlink(temporary).catch((error) => log.error("Could not remove temporary state file", { error: error instanceof Error ? error.message : String(error) }, request));
     if (releaseLock) {
       try {
         await releaseLock();
       } catch (error) {
-        console.error("Could not release CAFM state write lock", error);
+        log.error("Could not release CAFM state write lock", { error: error instanceof Error ? error.message : String(error) }, request);
       }
     }
   }
