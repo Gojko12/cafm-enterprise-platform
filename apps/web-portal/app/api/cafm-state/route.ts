@@ -267,6 +267,9 @@ const stateSchema = z.object({
     id: z.string().min(1), planId: z.string().min(1), siteId: z.string().min(1),
     action: z.string().min(1), fileName: z.string().min(1),
     actor: z.string().min(1), at: z.string().min(1),
+    // V121 (Section 170): import summary counts + guard renames, backward compatible.
+    summary: z.object({ added: z.number().int().nonnegative(), updated: z.number().int().nonnegative(), flaggedMissing: z.number().int().nonnegative(), desks: z.number().int().nonnegative() }).optional(),
+    renamedCodes: z.array(z.string()).optional(),
   })).optional(),
   eduQuestions: records.optional(), eduIdeas: records.optional(), // V102 (Section 152) educational feedback kinds ride the generic store path.
 }).strict().transform((state, context) => {

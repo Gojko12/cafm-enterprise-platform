@@ -1948,3 +1948,58 @@ more-than-5 path.
 
 Versions: PLATFORM_VERSION V119 -> V120, mobile unchanged V43, VERSION-HISTORY entry,
 this section.
+## Section 170: CAD import wizard with metadata + diff review (V121, mobile V43)
+
+Mission B phase 1. The old CadUpload blind upsert (rooms added/updated, disappeared
+rooms silently kept, no report, no metadata step) is replaced by a real import
+system: ONE diff engine (lib/floor-import/), TWO sources later (CAD now, IFC in
+V123/Section 172) - both produce the same floor snapshot (rooms: code, name, area,
+polygon; plus desks) which is compared against the CAFM rooms of one
+(site, building, floor).
+
+Wizard (components/modules/locations/FloorPlanImportWizard.tsx, launched from the
+CadUpload facade in FloorPlanViewer and LocationDetails):
+
+1. File step: upload DXF or generate the sample (same /api/cad-parse contract).
+2. Metadata step: building + floor pickers with smart defaults (file name such as
+   "02-Z_GroundFloor.dxf", latest active cadPlan, preselected floor from the
+   caller); a NEW floor can be created here (LevelName + FloorNumber, following
+   the LocationsWorkbench creation pattern).
+3. Diff review (lib/floor-import/differ.ts), three panels with counts and
+   checkboxes: NEW rooms (default all checked), MISSING rooms (rooms of the floor
+   absent from the drawing - always KEPT, flagged with MissingFromPlanAt, per-room
+   links to the Room Registry decommission wizard / V87 remove-CAD-rooms card, and
+   a display-only "possible rename" hint when a code disappeared while a
+   similar-named code appeared; never auto-applied), CHANGED rooms (area beyond
+   max(0.5 m2, 1% of existing) or name differs, old vs new shown, default checked).
+4. Attributes for NEW rooms only: code/name/area read-only, Unit + Category free
+   text (managed list in V122).
+5. Review & confirm: plain list of every change, then ONE setData applying rooms
+   + desks (replaced for the floor) + floors + plan supersede/active + one
+   cadPlanAuditLog entry with summary counts (added/updated/flaggedMissing/desks)
+   and renamedCodes.
+
+Engine: lib/floor-import/{types,code-guard,differ,apply,metadata,cad-source}.ts,
+each < 150 lines. code-guard.ts is the V91 site-unique-code guard moved verbatim
+(foreign site codes get the building-tail prefix, e.g. "02-Z" -> "Z-101", and are
+reported). RoomSchema gains optional Unit? and MissingFromPlanAt? (rooms ride the
+loose records path in the state route, so no route change for rooms; the
+cadPlanAuditLog zod in the route gained optional summary/renamedCodes, backward
+compatible). Room Registry gains a "Missing from latest plan" integrity tab and a
+per-room chip (DD-MM-YYYY); the flag clears when the room reappears in a later
+import.
+
+Acceptance: re-import over existing CAD rooms shows correct new/missing/changed;
+missing rooms kept + flagged and shown in the Registry, flag clears on
+re-appearance; rename hint display-only; V91 collisions still prefixed and
+reported; new floor end-to-end (plan + rooms + desks); desks replaced per floor;
+plan supersede/active correct; audit entry has counts; one setData per apply.
+
+Verified (05-12-2026): shared-schema npm run build ok, npm run typecheck inside
+apps/web-portal clean, node scripts/check-code-health.cjs passed, CRLF intact in
+every touched file. Manual scenarios for Gregor: (1) re-import 02-Z Basement DXF
+over existing rooms and check the three panels; (2) simulate a missing room;
+(3) simulate a renamed room (hint only); (4) import into a brand-new floor.
+
+Versions: PLATFORM_VERSION V120 -> V121, mobile unchanged V43, VERSION-HISTORY
+entry, this section.

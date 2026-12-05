@@ -9,6 +9,7 @@
 // (bimGlobalId / BIM_GlobalId) is never deleted, only moved or left.
 import React, { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, DoorClosed, Map as MapIcon, Wrench, X } from "lucide-react";
+import { formatDateDDMMYYYY } from "@cafm/shared-schema";
 import type { BaseWorkRequest, Equipment, PM_Schedule, Room } from "@cafm/shared-schema";
 import { useApp } from "@/lib/hooks/useApp";
 import { useActiveUserPermissions, useCafmStore } from "@/lib/cafm-store";
@@ -17,7 +18,7 @@ import type { DemoData, ExtractedDesk } from "@/lib/cafm-data";
 import { applyEquipmentMoveWithWorkRequests, findOpenReferencingWorkRequests } from "@/lib/equipment-move";
 
 const TERMINAL_PERCENTAGES = [27, 29, 100];
-type Tab = "all" | "geometry" | "bim" | "cad" | "dangling";
+type Tab = "all" | "geometry" | "bim" | "cad" | "dangling" | "missing";
 type Step = "inventory" | "decide" | "review" | "done";
 type EquipmentChoice = "move" | "leave" | "delete";
 type DeskChoice = "move" | "delete";
@@ -145,6 +146,7 @@ export function RoomRegistry() {
     if (tab === "geometry") return base.filter((room) => !room.Polygon);
     if (tab === "bim") return base.filter((room) => bimCovered[room.bl_id] === false);
     if (tab === "cad") return base.filter((room) => !hasActiveCadPlan(room));
+    if (tab === "missing") return base.filter((room) => !!room.MissingFromPlanAt);
     return base;
   }, [siteRooms, query, tab, bimCovered, data.cadPlans, activeSiteId]);
 
@@ -235,6 +237,7 @@ export function RoomRegistry() {
     { id: "bim", label: "No BIM model", count: siteRooms.filter((room) => bimCovered[room.bl_id] === false).length },
     { id: "cad", label: "No CAD plan", count: siteRooms.filter((room) => !hasActiveCadPlan(room)).length },
     { id: "dangling", label: "Dangling equipment", count: danglingEquipment.length },
+    { id: "missing", label: "Missing from latest plan", count: siteRooms.filter((room) => !!room.MissingFromPlanAt).length },
   ];
 
   return (
@@ -314,7 +317,7 @@ export function RoomRegistry() {
                 const stats = statsByKey.get(roomKeyOf(room)) ?? EMPTY_STATS;
                 return (
                   <tr key={roomKeyOf(room)} className="border-t hover:bg-slate-50">
-                    <td className={td}><span className="font-semibold">{room.RoomCode}</span> {room.IsActive === false ? chip("inactive", "muted") : null}</td>
+                    <td className={td}><span className="font-semibold">{room.RoomCode}</span> {room.IsActive === false ? chip("inactive", "muted") : null} {room.MissingFromPlanAt ? chip(`missing from plan ${formatDateDDMMYYYY(room.MissingFromPlanAt)}`, "bad") : null}</td>
                     <td className={td}>{room.Name}</td>
                     <td className={td}>{room.bl_id} / {room.LevelName}</td>
                     <td className={td}>{room.Polygon ? chip(room.PolygonSource ?? "geometry", "ok") : chip("no geometry", "bad")}</td>

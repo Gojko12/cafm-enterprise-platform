@@ -705,3 +705,26 @@ wires state + modal. The RoomRegistry dangling-equipment fix now routes through 
 same helper, so those open WRs follow the equipment too (the decommission wizard
 already asks separately and is unchanged). Verified: npm run typecheck (web-portal)
 clean, check-code-health passed, CRLF intact. Mobile unchanged V43.
+V121 (Section 170) CAD import wizard with metadata step + diff review (Mission B
+phase 1). CadUpload is now a thin launcher for the new FloorPlanImportWizard;
+the old blind upsert is gone. Wizard steps: file (upload DXF / generate sample)
+-> metadata (building + floor with smart defaults from the file name and the
+latest active plan; a NEW floor can be created here) -> diff review with three
+panels (new rooms, default all checked; missing rooms, kept and flagged, never
+silently deleted, with per-room links to the Room Registry and a display-only
+"possible rename" hint via normalized-name comparison; changed rooms, area
+beyond max(0.5 m2, 1%) or name differs, default checked) -> attributes for new
+rooms only (code/name/area read-only; Unit + Category free text) -> review &
+confirm -> ONE setData applying rooms + desks + floors + plan + audit together.
+New engine lib/floor-import/ (types, code-guard = the V91 site-unique-code
+guard moved verbatim, differ, apply, metadata, cad-source); each file < 150
+lines. RoomSchema gains optional Unit? and MissingFromPlanAt? (shared-schema
+rebuilt; rooms ride the loose records path in the route, no route change for
+them). Missing rooms get MissingFromPlanAt = import time and the flag clears
+when the room reappears; Room Registry gains a "Missing from latest plan" tab
+plus a per-room chip (DD-MM-YYYY). CadPlanAuditEntry gains optional summary
+{added, updated, flaggedMissing, desks} + renamedCodes (route.ts zod extended,
+backward compatible); the audit entry for an import carries the counts.
+Desks are still replaced per floor; the previous active plan becomes superseded
+and the new one active. Verified: shared-schema build ok, npm run typecheck
+(web-portal) clean, check-code-health passed, CRLF intact. Mobile unchanged V43.

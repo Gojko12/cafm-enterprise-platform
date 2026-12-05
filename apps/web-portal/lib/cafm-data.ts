@@ -82,6 +82,10 @@ export interface CadPlanAuditEntry {
   fileName: string;
   actor: string;
   at: string;
+  /** V121 (Section 170): import summary counts; absent on pre-V121 entries. */
+  summary?: { added: number; updated: number; flaggedMissing: number; desks: number };
+  /** V121 (Section 170): site-unique-code renames applied by the V91 guard during this import. */
+  renamedCodes?: string[];
 }
 export interface DemoData {
   pmModelVersion?: 60;

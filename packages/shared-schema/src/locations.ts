@@ -98,6 +98,10 @@ export const RoomSchema = z.object({
   CostCenter: z.string().optional(),
   Polygon: GeoJSONPolygonSchema.optional(),
   PolygonSource: z.enum(["Demo", "CAD", "CAD Sample"]).optional(),
+  /** V121 (Section 170): free-text unit label for imported rooms (directory suggestions arrive in V122). */
+  Unit: z.string().optional(),
+  /** V121 (Section 170): ISO timestamp set when the room is absent from the latest imported plan for its floor; cleared when it reappears. */
+  MissingFromPlanAt: z.string().optional(),
   IsDeskReservable: z.boolean().default(false),
   IsActive: z.boolean().default(true),
 });

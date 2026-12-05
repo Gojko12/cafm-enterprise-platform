@@ -1,0 +1,147 @@
+import type { Floor, Room, SiteId } from "@cafm/shared-schema";
+import type { CadPlan, CadPlanAuditEntry, ExtractedDesk } from "@/lib/cafm-data";
+import type { FloorDiff, FloorSnapshot, ImportSummaryCounts } from "./types";
+
+// V121 (Section 170): the apply planner. Pure: given the current collections
+// plus the wizard decisions, it returns the next collections; the caller puts
+// them into ONE setData (rooms + desks + floors + plans + audit together).
+
+export type PolygonSourceKind = "CAD" | "CAD Sample";
+
+export interface NewRoomAttributes {
+  Unit?: string;
+  RoomCategory?: string;
+}
+
+export interface FloorImportApplyArgs {
+  rooms: Room[];
+  desks: ExtractedDesk[];
+  floors: Floor[];
+  cadPlans: CadPlan[];
+  cadPlanAuditLog: CadPlanAuditEntry[];
+  siteId: SiteId;
+  bl_id: string;
+  levelName: string;
+  /** Create the floor in data.floors when it does not exist yet (metadata step). */
+  createFloor: boolean;
+  floorNumber: number;
+  snapshot: FloorSnapshot;
+  diff: FloorDiff;
+  /** Resolved codes of new rooms to insert (default: all). */
+  selectedNew: ReadonlySet<string>;
+  /** Resolved codes of changed rooms to upsert (default: all). */
+  selectedChanged: ReadonlySet<string>;
+  /** Per resolved code, attributes for NEW rooms only. */
+  attributes: Record<string, NewRoomAttributes>;
+  /** Stored plan record when a real file was uploaded; null for the sample. */
+  newPlan: CadPlan | null;
+  polygonSource: PolygonSourceKind;
+  fileName: string;
+  actor: string;
+  now: string;
+}
+
+export interface FloorImportApplyResult {
+  rooms: Room[];
+  desks: ExtractedDesk[];
+  floors: Floor[];
+  cadPlans: CadPlan[];
+  cadPlanAuditLog: CadPlanAuditEntry[];
+  summary: ImportSummaryCounts & { renamedCodes: string[] };
+}
+
+export function buildFloorImportApply(args: FloorImportApplyArgs): FloorImportApplyResult {
+  const { snapshot, diff, siteId, bl_id, levelName, now } = args;
+  const rooms = [...args.rooms];
+  const floorKey = (room: Pick<Room, "SiteId" | "bl_id" | "LevelName" | "RoomCode">) =>
+    room.SiteId === siteId && room.bl_id === bl_id && room.LevelName === levelName;
+  // 1. New rooms: inserted with geometry + attributes, never flagged missing.
+  for (const entry of diff.newRooms) {
+    if (!args.selectedNew.has(entry.code)) continue;
+    const attr = args.attributes[entry.code] ?? {};
+    rooms.push({
+      bl_id, SiteId: siteId, LevelName: levelName, RoomCode: entry.code,
+      Name: entry.incoming.Name, NetAreaM2: entry.incoming.NetAreaM2, Polygon: entry.incoming.Polygon,
+      PolygonSource: args.polygonSource, IsActive: true, IsDeskReservable: false,
+      ...(attr.Unit?.trim() ? { Unit: attr.Unit.trim() } : {}),
+      ...(attr.RoomCategory?.trim() ? { RoomCategory: attr.RoomCategory.trim() } : {}),
+    });
+  }
+  // 2. Changed rooms: upsert area/name/geometry; a room back in the drawing
+  //    clears a stale missing flag.
+  for (const entry of diff.changedRooms) {
+    if (!args.selectedChanged.has(entry.code)) continue;
+    const index = rooms.findIndex((room) => floorKey(room) && room.RoomCode === entry.code);
+    if (index < 0) continue;
+    rooms[index] = {
+      ...rooms[index],
+      ...(entry.nameChanged ? { Name: entry.incoming.Name } : {}),
+      NetAreaM2: entry.incoming.NetAreaM2, Polygon: entry.incoming.Polygon, PolygonSource: args.polygonSource,
+      MissingFromPlanAt: undefined,
+    };
+  }
+  // 3. Missing rooms: NEVER deleted here - kept and flagged with the import
+  //    time. The decommission wizard / V87 removal card stay the only actions.
+  const drawnCodes = new Set(snapshot.rooms.map((room) => diff.resolution.codeMap.get(room.RoomCode) ?? room.RoomCode));
+  for (let index = 0; index < rooms.length; index += 1) {
+    const room = rooms[index];
+    if (!floorKey(room)) continue;
+    if (drawnCodes.has(room.RoomCode)) {
+      if (room.MissingFromPlanAt) rooms[index] = { ...room, MissingFromPlanAt: undefined };
+    } else if (!room.MissingFromPlanAt) {
+      rooms[index] = { ...room, MissingFromPlanAt: now };
+    }
+  }
+  // 4. Desks: replaced for this floor only.
+  const desks = args.desks.filter((desk) => !(desk.SiteId === siteId && desk.bl_id === bl_id && desk.LevelName === levelName));
+  desks.push(...snapshot.desks.map((desk) => ({
+    id: JSON.stringify([siteId, bl_id, levelName, desk.desk_id]),
+    SiteId: siteId,
+    bl_id,
+    LevelName: levelName,
+    RoomCode: diff.resolution.codeMap.get(desk.room_code) ?? desk.room_code,
+    centerX: desk.center_x,
+    centerY: desk.center_y,
+    widthM: desk.width_m ?? undefined,
+    heightM: desk.height_m ?? undefined,
+    name: desk.desk_name ?? undefined,
+    deskType: desk.desk_type,
+    isPermanent: desk.is_permanent,
+  })));
+  // 5. New floor if the metadata step asked for one (LocationsWorkbench pattern).
+  let floors = args.floors;
+  if (args.createFloor && !floors.some((floor) => floor.SiteId === siteId && floor.bl_id === bl_id && floor.LevelName === levelName)) {
+    floors = [...floors, { bl_id, SiteId: siteId, LevelName: levelName, FloorNumber: args.floorNumber, IsActive: true }];
+  }
+  // 6. Plan supersede/active + one audit entry with the summary counts.
+  let cadPlans = args.cadPlans;
+  if (args.newPlan) {
+    cadPlans = [
+      ...cadPlans.map((plan) =>
+        plan.siteId === siteId && plan.buildingId === bl_id && plan.levelName === levelName && plan.status === "active"
+          ? { ...plan, status: "superseded" as const }
+          : plan,
+      ),
+      args.newPlan,
+    ];
+  }
+  const summary = {
+    added: diff.newRooms.filter((entry) => args.selectedNew.has(entry.code)).length,
+    updated: diff.changedRooms.filter((entry) => args.selectedChanged.has(entry.code)).length,
+    flaggedMissing: diff.missingRooms.length,
+    desks: snapshot.desks.length,
+    renamedCodes: diff.resolution.renamedCodes,
+  };
+  const auditEntry: CadPlanAuditEntry = {
+    id: crypto.randomUUID(),
+    planId: args.newPlan?.id ?? "sample-import",
+    siteId,
+    action: args.newPlan ? "uploaded" : "sample-imported",
+    fileName: args.fileName,
+    actor: args.actor,
+    at: now,
+    summary: { added: summary.added, updated: summary.updated, flaggedMissing: summary.flaggedMissing, desks: summary.desks },
+    ...(summary.renamedCodes.length ? { renamedCodes: summary.renamedCodes } : {}),
+  };
+  return { rooms, desks, floors, cadPlans, cadPlanAuditLog: [...args.cadPlanAuditLog, auditEntry], summary };
+}
