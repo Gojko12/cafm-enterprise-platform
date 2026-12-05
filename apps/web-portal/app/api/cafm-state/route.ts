@@ -272,6 +272,7 @@ const stateSchema = z.object({
     renamedCodes: z.array(z.string()).optional(),
   })).optional(),
   eduQuestions: records.optional(), eduIdeas: records.optional(), // V102 (Section 152) educational feedback kinds ride the generic store path.
+  roomCategories: records.optional(), // V122 (Section 171) managed room category list rides the same generic store path.
 }).strict().transform((state, context) => {
   try { return migrateFeatureMatrix(migrateWorkRequestIdsTo10Digits(migrateWorkRequestTargetKeys(migratePmState(state)))); }
   catch (error) { context.addIssue({ code: "custom", message: error instanceof Error ? error.message : "Invalid blueprint family configuration." }); return z.NEVER; }

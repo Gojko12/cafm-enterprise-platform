@@ -728,3 +728,22 @@ backward compatible); the audit entry for an import carries the counts.
 Desks are still replaced per floor; the previous active plan becomes superseded
 and the new one active. Verified: shared-schema build ok, npm run typecheck
 (web-portal) clean, check-code-health passed, CRLF intact. Mobile unchanged V43.
+V122 (Section 171) managed room attributes (Mission B phase 2). New persisted kind
+roomCategories (records: id, siteId, label, sortOrder) riding the generic store
+path exactly like eduQuestions/eduIdeas: type in lib/cafm-data.ts + ONE
+records.optional() line in the cafm-state route stateSchema (strict). New admin
+page /admin/room-categories (sidebar Administration > Room Categories, gated
+isSiteAdmin || isSuperAdmin like edu-feedback) with add / rename / remove /
+reorder and an on-demand starter seed (office, workshop, laboratory, kitchen,
+toilet, corridor, storage, meeting room, technical room, sanitary).
+RoomSchema gains optional SpaceType ("Floor" | "Room" | "External") - the spatial
+type, deliberately NOT named Category; Unit? was added in V121. Shared-schema
+rebuilt; rooms ride the loose records path so no route change for them.
+LocationEditor room form gains Unit (free text with directory-style datalist
+suggestions from existing room values), Category (dropdown from the managed list
+with a free-text "Other" fallback so old free-string values keep working), and
+Space Type; LocationsWorkbench persists all three. The import wizard's
+attributes table (V121 step 3) now uses the managed list for Category when it
+exists, else keeps the free-text input with existing values. Verified: shared-
+schema build ok, npm run typecheck (web-portal) clean, check-code-health passed,
+CRLF intact. Mobile unchanged V43.

@@ -170,6 +170,9 @@ export function LocationsWorkbench() {
         const roomBody = {
           Name: values.name.trim(),
           ...(values.roomCategory.trim() !== "" ? { RoomCategory: values.roomCategory.trim() } : { RoomCategory: undefined }),
+          // V122 (Section 171): Unit (free text) and Space Type (Floor/Room/External - NOT the category).
+          ...(values.unit.trim() !== "" ? { Unit: values.unit.trim() } : { Unit: undefined }),
+          ...(values.spaceType !== "" ? { SpaceType: values.spaceType as Room["SpaceType"] } : { SpaceType: undefined }),
           ...(values.usage.trim() !== "" ? { Usage: values.usage.trim() } : { Usage: undefined }),
           ...(values.department.trim() !== "" ? { Department: values.department.trim() } : { Department: undefined }),
           ...(values.costCenter.trim() !== "" ? { CostCenter: values.costCenter.trim() } : { CostCenter: undefined }),

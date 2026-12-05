@@ -2003,3 +2003,40 @@ over existing rooms and check the three panels; (2) simulate a missing room;
 
 Versions: PLATFORM_VERSION V120 -> V121, mobile unchanged V43, VERSION-HISTORY
 entry, this section.
+## Section 171: managed room attributes (V122, mobile V43)
+
+Mission B phase 2.
+
+1. New persisted kind `roomCategories` (records: id, siteId, label, sortOrder?)
+   riding the generic store path exactly like eduQuestions/eduIdeas: type in
+   lib/cafm-data.ts (RoomCategoryRecord) + ONE `roomCategories: records.optional()`
+   line in the strict stateSchema of app/api/cafm-state/route.ts. No SQL, no
+   Supabase changes.
+2. Admin UI: /admin/room-categories (sidebar Administration > Room Categories,
+   gated isSiteAdmin || isSuperAdmin, same pattern as /admin/edu-feedback).
+   Add / rename / remove / reorder (up/down) via plain setData writes; when the
+   site has no categories yet, a "Load starter list" button seeds: office,
+   workshop, laboratory, kitchen, toilet, corridor, storage, meeting room,
+   technical room, sanitary.
+3. RoomSchema gains optional `SpaceType` ("Floor" | "Room" | "External") - the
+   spatial TYPE, deliberately NOT named Category (Gregor's draft had two fields
+   both called Category; the floor/room/external one is Space Type). `Unit?`
+   already exists from V121. Shared-schema rebuilt; rooms ride the loose records
+   path in the route, so no route change is needed for room fields.
+4. LocationEditor room form gains: Unit (free text, datalist suggestions from
+   existing room Unit values), Category (dropdown from the managed list with a
+   free-text "Other" fallback so old free-string values keep working), Space Type
+   (dropdown). LocationsWorkbench persists all three in the room body.
+5. The V121 import wizard attributes table now uses the managed list for Category
+   when the site has one (select; a not-yet-managed current value stays as an
+   extra option), otherwise keeps the free-text input with existing values.
+
+Verified (05-12-2026): shared-schema npm run build ok, npm run typecheck inside
+apps/web-portal clean, node scripts/check-code-health.cjs passed, CRLF intact in
+every touched file. Manual scenarios for Gregor: category admin CRUD + reorder +
+starter seed; LocationEditor room dropdowns (Unit suggestions, Category managed
+list + free-text fallback with an old value, Space Type); import wizard
+attributes table picks from the managed list.
+
+Versions: PLATFORM_VERSION V121 -> V122, mobile unchanged V43, VERSION-HISTORY
+entry, this section.

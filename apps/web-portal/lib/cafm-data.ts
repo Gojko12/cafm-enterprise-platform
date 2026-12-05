@@ -74,6 +74,13 @@ export interface CadPlan {
   transform: { offsetX: number; offsetY: number; scale: number };
   status: "active" | "superseded";
 }
+/** V122 (Section 171): one managed room category (admin-editable, per site). */
+export interface RoomCategoryRecord {
+  id: string;
+  siteId: string;
+  label: string;
+  sortOrder?: number;
+}
 export interface CadPlanAuditEntry {
   id: string;
   planId: string;
@@ -123,6 +130,8 @@ export interface DemoData {
   /** V102 (Section 152): educational-mode feedback, saved through the generic store path. */
   eduQuestions?: EduQuestion[];
   eduIdeas?: EduIdea[];
+  /** V122 (Section 171): managed room category list (admin page), rides the generic store path. */
+  roomCategories?: RoomCategoryRecord[];
   fjNotifications?: { id: string; wrId: string; recipient: string; createdAt: string; kind: "FJ_DISSATISFACTION"; message: string; read?: boolean }[];
   /** V59 (Section 109): optional audit trail of applied location renames, oldest-first, capped at 100 entries. */
   locationRenameLog?: LocationRenameLogEntry[];

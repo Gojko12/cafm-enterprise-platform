@@ -45,7 +45,15 @@ export function FloorPlanImportWizard({ initialFloor, onClose }: { initialFloor?
 
   const buildings = useMemo(() => data.buildings.filter((entry) => entry.SiteId === activeSiteId), [data.buildings, activeSiteId]);
   const floors = useMemo(() => data.floors.filter((entry) => entry.SiteId === activeSiteId), [data.floors, activeSiteId]);
-  const categorySuggestions = useMemo(() => [...new Set(data.rooms.filter((room) => room.SiteId === activeSiteId && room.RoomCategory).map((room) => room.RoomCategory as string))], [data.rooms, activeSiteId]);
+  // V122 (Section 171): the attributes table offers the managed category list
+  // when it exists; otherwise it falls back to free text with existing values.
+  const managedCategories = useMemo(() => (data.roomCategories ?? [])
+    .filter((entry) => entry.siteId === activeSiteId)
+    .slice()
+    .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.label.localeCompare(b.label))
+    .map((entry) => entry.label), [data.roomCategories, activeSiteId]);
+  const categorySuggestions = useMemo(() => managedCategories.length > 0 ? managedCategories
+    : [...new Set(data.rooms.filter((room) => room.SiteId === activeSiteId && room.RoomCategory).map((room) => room.RoomCategory as string))], [managedCategories, data.rooms, activeSiteId]);
   const existingFloor = floors.some((entry) => entry.bl_id === blId && entry.LevelName === levelName);
   const targetValid = blId.trim() !== "" && levelName.trim() !== "" && (!createFloor || !existingFloor);
 
@@ -192,7 +200,7 @@ export function FloorPlanImportWizard({ initialFloor, onClose }: { initialFloor?
           {step === "attributes" && diff && (
             <div className="space-y-2">
               <h3 className="font-semibold">Attributes for the {newSelected.length} new room(s)</h3>
-              <NewRoomAttributesPanel entries={newSelected} attributes={attributes} categorySuggestions={categorySuggestions}
+              <NewRoomAttributesPanel entries={newSelected} attributes={attributes} categories={categorySuggestions} managed={managedCategories.length > 0}
                 onChange={(code, patch) => setAttributes((prev) => ({ ...prev, [code]: patch }))} />
             </div>
           )}

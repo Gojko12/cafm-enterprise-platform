@@ -149,6 +149,8 @@ export interface LocationFormValues {
   // room
   roomCode: string;
   roomCategory: string;
+  unit: string;
+  spaceType: string;
   usage: string;
   department: string;
   costCenter: string;
@@ -162,7 +164,7 @@ export function emptyLocationForm(): LocationFormValues {
   return {
     blId: "", name: "", address: "", latitude: "", longitude: "", elevation: "",
     levelName: "", floorNumber: "", grossArea: "", floorPlanUrl: "", floorPlanFormat: "",
-    roomCode: "", roomCategory: "", usage: "", department: "", costCenter: "", netArea: "",
+    roomCode: "", roomCategory: "", unit: "", spaceType: "", usage: "", department: "", costCenter: "", netArea: "",
     isActive: true, deskReservable: false,
   };
 }

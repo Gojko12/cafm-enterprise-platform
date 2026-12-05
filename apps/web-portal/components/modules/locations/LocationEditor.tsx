@@ -14,6 +14,8 @@ import {
   type LocationKind,
 } from "@/lib/locations";
 import { formRenameRequest, renameLabel } from "@/lib/location-rename";
+import { useCafmStore } from "@/lib/cafm-store";
+import { useSiteContext } from "@/lib/contexts/SiteContext";
 
 const label = "block text-xs font-semibold text-slate-600 mb-1";
 const input = "w-full min-w-0 rounded-lg border p-2 text-sm";
@@ -62,7 +64,8 @@ export function formValuesFor(target: LocationEditorTarget): LocationFormValues 
   if (target.kind === "room" && room) return {
     ...base,
     blId: room.bl_id, levelName: room.LevelName, roomCode: room.RoomCode, name: room.Name,
-    roomCategory: room.RoomCategory ?? "", usage: room.Usage ?? "", department: room.Department ?? "",
+    roomCategory: room.RoomCategory ?? "", unit: room.Unit ?? "", spaceType: room.SpaceType ?? "",
+    usage: room.Usage ?? "", department: room.Department ?? "",
     costCenter: room.CostCenter ?? "", netArea: room.NetAreaM2 !== undefined ? String(room.NetAreaM2) : "",
     isActive: room.IsActive !== false, deskReservable: room.IsDeskReservable === true,
   };
@@ -84,6 +87,19 @@ export function LocationEditor({
   const errors = validate(values, target);
   const set = <K extends keyof LocationFormValues>(key: K, value: LocationFormValues[K]) =>
     setValues((current) => ({ ...current, [key]: value }));
+  // V122 (Section 171): managed room categories + existing unit values, for the
+  // room attribute pickers (Category dropdown with free-text fallback, Unit
+  // directory-style suggestions, Space Type).
+  const { data } = useCafmStore();
+  const { activeSiteId } = useSiteContext();
+  const managedCategories = (data.roomCategories ?? [])
+    .filter((entry) => entry.siteId === activeSiteId)
+    .slice()
+    .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.label.localeCompare(b.label))
+    .map((entry) => entry.label);
+  const unitSuggestions = [...new Set(data.rooms.filter((room) => room.SiteId === activeSiteId && room.Unit).map((room) => room.Unit as string))];
+  const categoryIsManaged = values.roomCategory === "" || managedCategories.includes(values.roomCategory);
+  const [customCategory, setCustomCategory] = useState(!categoryIsManaged);
 
   const title = target.mode === "create"
     ? (target.kind === "building" ? "Add Building" : target.kind === "floor" ? "Add Floor" : "Add Room")
@@ -224,7 +240,36 @@ export function LocationEditor({
           </div>
           <div>
             <label className={label}>Category</label>
-            <input className={input} value={values.roomCategory} onChange={(event) => set("roomCategory", event.target.value)} />
+            <select className={input} value={customCategory ? "__custom__" : values.roomCategory}
+              onChange={(event) => {
+                const value = event.target.value;
+                if (value === "__custom__") { setCustomCategory(true); }
+                else { setCustomCategory(false); set("roomCategory", value); }
+              }}>
+              <option value="">Not set</option>
+              {managedCategories.map((label) => <option key={label} value={label}>{label}</option>)}
+              {!categoryIsManaged && <option value={values.roomCategory}>{values.roomCategory} (existing value)</option>}
+              <option value="__custom__">Other (free text)…</option>
+            </select>
+            {customCategory && (
+              <input className={`${input} mt-1`} value={values.roomCategory} placeholder="Free text (old values keep working)"
+                onChange={(event) => set("roomCategory", event.target.value)} aria-label="Category (free text)" />
+            )}
+          </div>
+          <div>
+            <label className={label}>Unit</label>
+            <input className={input} value={values.unit} list="location-unit-suggestions" placeholder="e.g. AHU room, Lab 2"
+              onChange={(event) => set("unit", event.target.value)} />
+            <datalist id="location-unit-suggestions">
+              {unitSuggestions.map((unit) => <option key={unit} value={unit} />)}
+            </datalist>
+          </div>
+          <div>
+            <label className={label}>Space Type</label>
+            <select className={input} value={values.spaceType} onChange={(event) => set("spaceType", event.target.value)}>
+              <option value="">Not set</option>
+              {["Floor", "Room", "External"].map((type) => <option key={type} value={type}>{type}</option>)}
+            </select>
           </div>
           <div>
             <label className={label}>Usage</label>
