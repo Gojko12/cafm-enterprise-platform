@@ -686,3 +686,22 @@ way: delta push ok (from/to revision, bytes, ms), 409-retry, fast-path skip reas
 per-request method/status/bytes/ms at debug. New lib/sync-log.ts on web, syncLog in
 sync-delta-push on mobile. No protocol change. Tests: 7 delta cases still pass, 14
 pre-existing WP-7 failures unchanged. Mobile V42 -> V43. MASTER_SPEC Section 168.
+V120 (Section 169) equipment move asks about its work requests. Moving an equipment
+item to a different room in the details panel (Save with changed building/floor/room)
+now asks what to do with its open referencing work requests before writing: exactly
+three options, no cancel - move them with the equipment (default), leave them in the
+old room, or decide per WR (inline checkbox list, all checked, up to 5 candidates;
+above 5 a count with Move all / Leave all plus an expandable individual list). No
+prompt when the location is unchanged or no open WR references the equipment, so the
+old behavior is identical there. Terminal WRs (27/29/100) are never listed or touched.
+A moved WR gets the new bl_id/LevelName/RoomCode (+ legacy levelName/roomCode),
+ProblemLocation "bl / level / room", and one log Activity entry ("Location updated to
+... because equipment ... was moved"), same field handling as the RoomRegistry
+decommission wizard. Equipment + moved WRs are written in ONE setData behind the
+existing concurrent-edit guard; the equipment keeps its usual change-description log.
+New lib/equipment-move.ts (pure helpers) and
+components/modules/equipment/EquipmentMoveWrPrompt.tsx; EquipmentRegistry.tsx only
+wires state + modal. The RoomRegistry dangling-equipment fix now routes through the
+same helper, so those open WRs follow the equipment too (the decommission wizard
+already asks separately and is unchanged). Verified: npm run typecheck (web-portal)
+clean, check-code-health passed, CRLF intact. Mobile unchanged V43.

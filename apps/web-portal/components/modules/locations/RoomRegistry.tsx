@@ -14,6 +14,7 @@ import { useApp } from "@/lib/hooks/useApp";
 import { useActiveUserPermissions, useCafmStore } from "@/lib/cafm-store";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
 import type { DemoData, ExtractedDesk } from "@/lib/cafm-data";
+import { applyEquipmentMoveWithWorkRequests, findOpenReferencingWorkRequests } from "@/lib/equipment-move";
 
 const TERMINAL_PERCENTAGES = [27, 29, 100];
 type Tab = "all" | "geometry" | "bim" | "cad" | "dangling";
@@ -167,10 +168,17 @@ export function RoomRegistry() {
       const target = choice.targetKey ? roomByKey.get(choice.targetKey) : undefined;
       if (!target) return;
       const now = new Date().toISOString();
-      setData({ ...data, equipment: data.equipment.map((entry) => entry.EquipmentCode === code && entry.SiteId === activeSiteId ? {
-        ...entry, bl_id: target.bl_id, LevelName: target.LevelName, RoomCode: target.RoomCode,
-        Activity: [...(entry.Activity ?? []), { id: crypto.randomUUID(), kind: "log", actorId: activePerson, actorName, actorRole: currentRole, createdAt: now, text: `Moved from dangling location ${locationLabel(entry.bl_id, entry.LevelName, entry.RoomCode)} to ${locationLabel(target.bl_id, target.LevelName, target.RoomCode)} by the Room Registry.` }],
-      } : entry) });
+      const targetLocation = { bl_id: target.bl_id, LevelName: target.LevelName, RoomCode: target.RoomCode };
+      // V120 Section 169: the dangling fix moves the equipment, and its open
+      // referencing work requests follow through the shared move helper.
+      const moved = applyEquipmentMoveWithWorkRequests({
+        equipment: data.equipment, workRequests: data.workRequests, siteId: activeSiteId, equipmentCode: code,
+        nextEquipment: { ...item, ...targetLocation, Activity: [...(item.Activity ?? []), { id: crypto.randomUUID(), kind: "log" as const, actorId: activePerson, actorName, actorRole: currentRole, createdAt: now, text: `Moved from dangling location ${locationLabel(item.bl_id, item.LevelName, item.RoomCode)} to ${locationLabel(target.bl_id, target.LevelName, target.RoomCode)} by the Room Registry.` }] },
+        target: targetLocation,
+        movedWrIds: new Set(findOpenReferencingWorkRequests(data.workRequests, code, activeSiteId).map((wr) => wr.WR_ID)),
+        actor: { id: activePerson, name: actorName, role: currentRole }, now,
+      });
+      setData({ ...data, equipment: moved.equipment, workRequests: moved.workRequests });
     }
     setDanglingChoice((prev) => { const next = { ...prev }; delete next[code]; return next; });
   };

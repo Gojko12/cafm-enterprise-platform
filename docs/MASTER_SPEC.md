@@ -1901,3 +1901,50 @@ HTTP 500 lines means the database tier is the bottleneck (see Section 147 scope 
 Tests: the 7 V116-V118 delta cases still pass; 14 pre-existing WP-7 failures unchanged.
 Versions: PLATFORM_VERSION V118 -> V119, mobile V42 -> V43 (version.ts + sw.js v43),
 VERSION-HISTORY entry, this section.
+## Section 169: equipment move asks about its work requests (V120, mobile V43)
+
+Problem: moving an equipment item to a different room (details panel, location
+pickers, Save) rewrote only the equipment record; open work requests referencing it
+kept pointing at the old room forever, with no signal to anyone.
+
+Locked behavior:
+
+1. The prompt appears only when BOTH the location actually changed (bl_id, LevelName
+   or RoomCode differ from the loaded baseline) AND at least one OPEN work request
+   references the equipment (EquipmentCodes includes the code; open = Percentage not
+   in [27, 29, 100]). Otherwise the save is exactly as before - no prompt.
+2. Exactly three options, no cancel: "Move the open work requests with the equipment"
+   (default, recommended), "Leave them in the old room", "Decide per work request".
+   Per-WR with 5 or fewer candidates shows the inline checkbox list (all checked by
+   default); with more than 5 it shows the count with Move all / Leave all plus a
+   "Choose individually" expandable scrollable list.
+3. Terminal WRs (27 Cancelled, 29, 100 Closed) are never listed and never touched.
+4. Moving a WR sets bl_id/LevelName/RoomCode (plus legacy levelName/roomCode) and
+   ProblemLocation = "bl / LevelName / RoomCode", and appends one kind:"log" Activity
+   entry per moved WR: "Location updated to <label> because equipment <code> was
+   moved" - the same field handling as the RoomRegistry decommission wizard.
+5. The equipment record keeps its existing change-description Activity entry for the
+   location change (equipmentChangeDescriptions).
+6. Everything (equipment + moved WRs) is applied in ONE setData, keeping the existing
+   JSON baseline concurrent-edit guard. The prompt sits between clicking Save and the
+   write; the modal uses the max-h-[85vh] flex-column card with plain wording.
+
+Code: new apps/web-portal/lib/equipment-move.ts (pure helpers:
+findOpenReferencingWorkRequests, applyEquipmentMoveWithWorkRequests, moveWrChoiceIds,
+locationLabelOf, isOpenWorkRequest; TERMINAL_WR_PERCENTAGES = [27, 29, 100]) and new
+apps/web-portal/components/modules/equipment/EquipmentMoveWrPrompt.tsx (the modal).
+EquipmentRegistry.tsx only wires state + render. The RoomRegistry dangling-equipment
+fix (applyDangling) now routes through applyEquipmentMoveWithWorkRequests so its open
+referencing WRs follow the equipment too; the decommission wizard (applyWizard) already
+asks about open WRs with its own options and is unchanged. AddEquipmentModal creates
+new records and is exempt; load-time migrations are not setData writes.
+
+Verified (05-12-2026): npm run typecheck inside apps/web-portal clean,
+node scripts/check-code-health.cjs passed, CRLF intact in every touched file
+(CR count == line count). Manual scenarios for Gregor: (1) move an equipment with 2-3
+open referencing WRs and confirm each WR followed with an Activity entry; (2) move one
+with only completed WRs - no prompt, no WR change; (3) the leave choice; (4) the
+more-than-5 path.
+
+Versions: PLATFORM_VERSION V119 -> V120, mobile unchanged V43, VERSION-HISTORY entry,
+this section.

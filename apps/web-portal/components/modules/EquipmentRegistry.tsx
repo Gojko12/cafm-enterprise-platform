@@ -11,6 +11,7 @@ import { useActiveUserPermissions, useCafmStore } from "@/lib/cafm-store";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
 import { resolveEquipmentLocation } from "@/lib/equipment-locator";
 import { equipmentChangeDescriptions } from "@/lib/equipment-activity";
+import { applyEquipmentMoveWithWorkRequests, findOpenReferencingWorkRequests, locationLabelOf, moveWrChoiceIds, type EquipmentMoveTarget, type MoveWrChoice } from "@/lib/equipment-move";
 import { newestFirst } from "@/lib/history-order";
 import { SuppressionLog } from "./SuppressionWorkspace";
 import { PMWorkRequestPopup } from "./PMWorkRequestPopup";
@@ -19,6 +20,7 @@ import { LJWorkRequestPopup } from "./LJWorkRequestPopup";
 import { LocateInBimButton } from "@/components/common/LocateInBim";
 import { useEquipmentFilters } from "./equipment/EquipmentFilterPanel";
 import { AddEquipmentModal } from "./equipment/AddEquipmentModal";
+import { EquipmentMoveWrPrompt } from "./equipment/EquipmentMoveWrPrompt";
 import { EquipmentAssociationsPanel, KIND_LABEL, type EquipmentAssociationKind } from "./equipment/EquipmentAssociations";
 import { EquipmentHierarchyExplorer } from "./equipment/EquipmentHierarchyExplorer";
 import { LOCAL_EQUIPMENT_CODE_HINT, localEquipmentCodeIssue } from "@/lib/equipment-filters";
@@ -367,6 +369,7 @@ function EquipmentDetails({ item, onClose, onSelect }: { item: Equipment; onClos
   const [error, setError] = useState("");
   const [type, setType] = useState<"All" | "PM" | "FJ" | "LJ">("All");
   const [openWR, setOpenWR] = useState<BaseWorkRequest | null>(null);
+  const [pendingMove, setPendingMove] = useState<{ parsed: Equipment; target: EquipmentMoveTarget; candidates: BaseWorkRequest[] } | null>(null);
   const siteEquipment = data.equipment.filter((eq) => eq.SiteId === item.SiteId);
   const buildings = data.buildings.filter((entry) => entry.SiteId === item.SiteId);
   const floors = data.floors.filter((entry) => entry.SiteId === item.SiteId);
@@ -436,23 +439,36 @@ function EquipmentDetails({ item, onClose, onSelect }: { item: Equipment; onClos
     if (JSON.stringify(baseline) !== JSON.stringify(data.equipment.find((eq) => eq.SiteId === item.SiteId && eq.EquipmentCode === item.EquipmentCode))) {
       setError("Equipment changed; reopen the details panel."); return;
     }
-    setData((state) => {
+    const target: EquipmentMoveTarget = { bl_id: location.building.bl_id, LevelName: location.floor.LevelName, RoomCode: location.room.RoomCode };
+    const moveCandidates = target.bl_id !== baseline.bl_id || target.LevelName !== baseline.LevelName || target.RoomCode !== baseline.RoomCode
+      ? findOpenReferencingWorkRequests(data.workRequests, item.EquipmentCode, item.SiteId) : [];
+    if (moveCandidates.length > 0) { setPendingMove({ parsed: parsed.data, target, candidates: moveCandidates }); return; }
+    writeSave(parsed.data, target, new Set<string>());
+    setError("");
+  };
+  const writeSave = (parsedData: Equipment, target: EquipmentMoveTarget, movedWrIds: ReadonlySet<string>) => setData((state) => {
       const current = state.equipment.find((eq) => eq.SiteId === item.SiteId && eq.EquipmentCode === item.EquipmentCode);
       if (JSON.stringify(current) !== JSON.stringify(baseline)) { queueMicrotask(() => setError("Equipment changed; reopen the details panel.")); return state; }
-      const currentParent = state.equipment.find((eq) => eq.SiteId === item.SiteId && eq.EquipmentCode === parsed.data.ParentEquipmentCode);
-      if ((parsed.data.HierarchyLevel === "SubEquipment" && currentParent?.HierarchyLevel !== "Installation") ||
-          (parsed.data.HierarchyLevel === "Component" && currentParent?.HierarchyLevel !== "SubEquipment") ||
+      const currentParent = state.equipment.find((eq) => eq.SiteId === item.SiteId && eq.EquipmentCode === parsedData.ParentEquipmentCode);
+      if ((parsedData.HierarchyLevel === "SubEquipment" && currentParent?.HierarchyLevel !== "Installation") ||
+          (parsedData.HierarchyLevel === "Component" && currentParent?.HierarchyLevel !== "SubEquipment") ||
           state.equipment.some((eq) => eq.SiteId === item.SiteId && eq.ParentEquipmentCode === item.EquipmentCode &&
-            (parsed.data.HierarchyLevel === "Installation" ? eq.HierarchyLevel !== "SubEquipment" : parsed.data.HierarchyLevel === "SubEquipment" ? eq.HierarchyLevel !== "Component" : true))) {
+            (parsedData.HierarchyLevel === "Installation" ? eq.HierarchyLevel !== "SubEquipment" : parsedData.HierarchyLevel === "SubEquipment" ? eq.HierarchyLevel !== "Component" : true))) {
         queueMicrotask(() => setError("Equipment hierarchy changed; reload before saving.")); return state;
       }
       if (!current) { queueMicrotask(() => setError("Equipment no longer exists.")); return state; }
-      const descriptions = equipmentChangeDescriptions(current, parsed.data, activePerson);
+      const descriptions = equipmentChangeDescriptions(current, parsedData, activePerson);
       const now = new Date().toISOString();
-      const next = { ...parsed.data, Activity: [...(current?.Activity ?? []), ...descriptions.map((text) => ({ id: crypto.randomUUID(), kind: "log" as const, actorId: activePerson, actorName: activePerson, actorRole: "", createdAt: now, text }))] };
+      const next = { ...parsedData, Activity: [...(current?.Activity ?? []), ...descriptions.map((text) => ({ id: crypto.randomUUID(), kind: "log" as const, actorId: activePerson, actorName: activePerson, actorRole: "", createdAt: now, text }))] };
+      const moved = applyEquipmentMoveWithWorkRequests({ equipment: state.equipment, workRequests: state.workRequests, siteId: item.SiteId, equipmentCode: item.EquipmentCode,
+        nextEquipment: next, target, movedWrIds, actor: { id: activePerson, name: activePerson, role: "" }, now });
       queueMicrotask(() => { setBaseline(next); setDraft(next); });
-      return { ...state, equipment: state.equipment.map((eq) => eq.SiteId === item.SiteId && eq.EquipmentCode === item.EquipmentCode ? next : eq) };
+      return { ...state, equipment: moved.equipment, workRequests: moved.workRequests };
     });
+  const confirmMove = (choice: MoveWrChoice) => {
+    if (!pendingMove) return;
+    writeSave(pendingMove.parsed, pendingMove.target, moveWrChoiceIds(choice, pendingMove.candidates));
+    setPendingMove(null);
     setError("");
   };
   const text = (label: string, value: string | undefined, change: (value: string) => void, inputType = "text") =>
@@ -560,5 +576,6 @@ function EquipmentDetails({ item, onClose, onSelect }: { item: Equipment; onClos
     {actual?.WR_Type === "PM" && <PMWorkRequestPopup workRequest={actual} onClose={() => setOpenWR(null)} onNavigate={(id) => setOpenWR(data.workRequests.find((wr) => wr.SiteId === item.SiteId && wr.WR_ID === id) ?? null)} onEscalateToLJ={() => { setOpenWR(null); setError("Create the Long Job from the work request overview."); }} />}
     {actual?.WR_Type === "FJ" && <FJWorkRequestPopup workRequest={actual} onClose={() => setOpenWR(null)} onNavigate={(id) => setOpenWR(data.workRequests.find((wr) => wr.SiteId === item.SiteId && wr.WR_ID === id) ?? null)} onEscalateToLJ={() => { setOpenWR(null); setError("Create the Long Job from the work request overview."); }} />}
     {actual?.WR_Type === "LJ" && <LJWorkRequestPopup workRequest={actual} onClose={() => setOpenWR(null)} onNavigate={(id) => setOpenWR(data.workRequests.find((wr) => wr.SiteId === item.SiteId && wr.WR_ID === id) ?? null)} />}
+    {pendingMove && <EquipmentMoveWrPrompt equipmentCode={item.EquipmentCode} equipmentName={pendingMove.parsed.EquipmentName} fromLabel={locationLabelOf(baseline)} toLabel={locationLabelOf(pendingMove.target)} candidates={pendingMove.candidates} onConfirm={confirmMove} />}
   </aside>;
 }
