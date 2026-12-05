@@ -16,6 +16,7 @@ import { useActiveUserPermissions, useCafmStore } from "@/lib/cafm-store";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
 import type { DemoData, ExtractedDesk } from "@/lib/cafm-data";
 import { applyEquipmentMoveWithWorkRequests, findOpenReferencingWorkRequests } from "@/lib/equipment-move";
+import { applyAreaDecision, areaConflict, type AreaDecision } from "@/lib/floor-import/areas";
 
 const TERMINAL_PERCENTAGES = [27, 29, 100];
 type Tab = "all" | "geometry" | "bim" | "cad" | "dangling" | "missing";
@@ -91,6 +92,14 @@ export function RoomRegistry() {
   const [modelCodes, setModelCodes] = useState<Record<string, string[]>>({});
   const [scanning, setScanning] = useState(false);
   const [danglingChoice, setDanglingChoice] = useState<Record<string, { action: "leave" | "move" | "delete"; targetKey?: string }>>({});
+  // V124 (Section 173): manual area override input per room row (CAD-vs-BIM conflict choice).
+  const [areaManual, setAreaManual] = useState<Record<string, string>>({});
+  const decideArea = (room: Room, decision: AreaDecision) => setData((current) => ({
+    ...current,
+    rooms: current.rooms.map((entry) =>
+      entry.SiteId === room.SiteId && entry.bl_id === room.bl_id && entry.LevelName === room.LevelName && entry.RoomCode === room.RoomCode
+        ? applyAreaDecision(entry, decision) : entry),
+  }));
 
   const siteRooms = useMemo(() => data.rooms.filter((room) => room.SiteId === activeSiteId), [data.rooms, activeSiteId]);
   const roomByKey = useMemo(() => new Map(siteRooms.map((room) => [roomKeyOf(room), room])), [siteRooms]);
@@ -320,7 +329,27 @@ export function RoomRegistry() {
                     <td className={td}><span className="font-semibold">{room.RoomCode}</span> {room.IsActive === false ? chip("inactive", "muted") : null} {room.MissingFromPlanAt ? chip(`missing from plan ${formatDateDDMMYYYY(room.MissingFromPlanAt)}`, "bad") : null}</td>
                     <td className={td}>{room.Name}</td>
                     <td className={td}>{room.bl_id} / {room.LevelName}</td>
-                    <td className={td}>{room.Polygon ? chip(room.PolygonSource ?? "geometry", "ok") : chip("no geometry", "bad")}</td>
+                    <td className={td}>
+                      {room.Polygon ? chip(room.PolygonSource ?? "geometry", "ok") : chip("no geometry", "bad")}
+                      {room.NetAreaM2 != null && <> {chip(`area ${room.NetAreaM2} m² · ${room.AreaSource ?? "auto"}`, "muted")}</>}
+                      {(() => {
+                        const conflict = areaConflict(room);
+                        if (!conflict) return null;
+                        const key = roomKeyOf(room);
+                        const manual = areaManual[key] ?? "";
+                        return (
+                          <div className="mt-1 rounded border border-amber-300 bg-amber-50 p-1 text-[11px] text-amber-900">
+                            CAD {conflict.cad} m² vs BIM {conflict.bim} m² differ. Which is correct?
+                            {canWrite && <div className="mt-1 flex flex-wrap items-center gap-1">
+                              <button onClick={() => decideArea(room, { source: "CAD", value: conflict.cad })} className="rounded bg-slate-800 px-1.5 py-0.5 text-white">Use CAD {conflict.cad}</button>
+                              <button onClick={() => decideArea(room, { source: "BIM", value: conflict.bim })} className="rounded bg-slate-800 px-1.5 py-0.5 text-white">Use BIM {conflict.bim}</button>
+                              <input type="number" value={manual} onChange={(event) => setAreaManual((prev) => ({ ...prev, [key]: event.target.value }))} placeholder="manual m²" className="w-20 rounded border px-1 py-0.5" aria-label={`Manual area for ${room.RoomCode}`} />
+                              <button disabled={!manual.trim() || !Number.isFinite(Number(manual))} onClick={() => decideArea(room, { source: "Manual", value: Number(manual) })} className="rounded bg-slate-800 px-1.5 py-0.5 text-white disabled:opacity-40">Set manual</button>
+                            </div>}
+                          </div>
+                        );
+                      })()}
+                    </td>
                     <td className={td}>
                       {hasActiveCadPlan(room) ? chip("CAD plan", "ok") : chip("no CAD", "warn")}&nbsp;
                       {modelCodes[room.bl_id]

@@ -2079,3 +2079,44 @@ model (02-S_V1 or S01-BL-2), pick a storey, review the diff, apply.
 
 Versions: PLATFORM_VERSION V122 -> V123, mobile unchanged V43, VERSION-HISTORY
 entry, this section.
+## Section 173: dual area values with explicit conflict decision (V124, mobile V43)
+
+Mission B phase 4 - closes the floor-plan/BIM import system.
+
+RoomSchema gains optional `CadAreaM2?`, `BimAreaM2?` and `AreaSource?`
+("CAD" | "BIM" | "Manual") beside the existing chosen `NetAreaM2`
+(shared-schema rebuilt; rooms ride the loose records path in the state route,
+so no route change).
+
+Import behavior (lib/floor-import/apply.ts + new lib/floor-import/areas.ts):
+
+1. Each source stores its own measured value: CadAreaM2 on CAD imports, BimAreaM2
+   on IFC imports (only when the model carries a NetFloorArea quantity).
+2. The chosen NetAreaM2 follows the V91-era convention BY DEFAULT: CAD wins while
+   the floor has an active plan (this import's stored plan or a previous one),
+   else BIM, else the incoming value, else the current one.
+3. NEVER silently overwrite a user decision: while AreaSource is set (an explicit
+   choice in LocationEditor or the Room Registry), imports update only the
+   source-specific fields, never NetAreaM2. The conflict UI re-asks ONLY when a
+   stored source value changes again in a later import (both stored values differ
+   beyond max(0.5 m2, 1% of the larger) -> conflict shown again).
+
+Conflict UI ("which is correct": Use CAD value / Use BIM value / enter manually):
+LocationEditor shows a conflict box under Net area (sets NetAreaM2 + AreaSource,
+persisted through LocationsWorkbench) plus the current area-source label; the
+Room Registry row shows an "area <value> m² · <source|auto>" chip and the same
+inline CAD/BIM/manual choice. The decision sets AreaSource via applyAreaDecision.
+
+Offline rehearsal of areas.ts: 10 vs 12 -> conflict; 100 vs 100.4 -> agree;
+100 vs 102 -> conflict; convention: CAD wins with an active plan, else BIM, else
+incoming, else current.
+
+Verified (05-12-2026): shared-schema npm run build ok, npm run typecheck inside
+apps/web-portal clean, node scripts/check-code-health.cjs passed, CRLF intact in
+every touched file. Manual scenario for Gregor: import CAD and BIM for the same
+floor with different areas and pick the true one (CAD / BIM / manual); confirm a
+later import does not overwrite the decision until the decided source value
+changes again.
+
+Versions: PLATFORM_VERSION V123 -> V124, mobile unchanged V43, VERSION-HISTORY
+entry, this section.

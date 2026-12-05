@@ -767,3 +767,21 @@ real bundled models: 02-S_V1 -> 275 spaces across 8 storeys (Ground Floor: 29
 rooms), S01-BL-2 -> 213 spaces across 29 storeys; unknown floor throws. Verified:
 shared-schema build ok, typecheck (web-portal) clean, check-code-health passed,
 CRLF intact. Mobile unchanged V43.
+V124 (Section 173) dual area values with explicit conflict decision (Mission B
+phase 4, closes the import system). RoomSchema gains optional CadAreaM2?,
+BimAreaM2? and AreaSource? ("CAD" | "BIM" | "Manual") beside the chosen
+NetAreaM2; shared-schema rebuilt; rooms ride the loose records path so no route
+change. On import each source stores its own measured value (CadAreaM2 for DXF,
+BimAreaM2 for IFC when the model carries NetFloorArea); the chosen NetAreaM2
+follows the V91-era convention by default - CAD wins while the floor has an
+active plan, else BIM - but ONLY while AreaSource is undefined: an explicit user
+decision is never silently overwritten, and the conflict UI re-appears whenever
+a stored source value changes again in a later import. New lib/floor-import/
+areas.ts (areaConflict with tolerance max(0.5 m2, 1% of larger), applyAreaDecision,
+chooseNetAreaByConvention), rehearsed offline: 10 vs 12 conflicts, 100 vs 100.4
+agrees, 100 vs 102 conflicts, convention picks CAD with active plan else BIM.
+LocationEditor shows the conflict box (Use CAD / Use BIM / manual m² -> sets
+NetAreaM2 + AreaSource, persisted by LocationsWorkbench) plus the current area
+source label; the Room Registry row shows an "area <value> · <source>" chip and
+the same CAD/BIM/manual choice inline. Verified: shared-schema build ok, typecheck
+(web-portal) clean, check-code-health passed, CRLF intact. Mobile unchanged V43.

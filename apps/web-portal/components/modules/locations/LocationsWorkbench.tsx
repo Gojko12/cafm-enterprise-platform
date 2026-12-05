@@ -177,6 +177,8 @@ export function LocationsWorkbench() {
           ...(values.department.trim() !== "" ? { Department: values.department.trim() } : { Department: undefined }),
           ...(values.costCenter.trim() !== "" ? { CostCenter: values.costCenter.trim() } : { CostCenter: undefined }),
           ...(values.netArea.trim() !== "" ? { NetAreaM2: numberOrUndefined(values.netArea) } : { NetAreaM2: undefined }),
+          // V124 (Section 173): explicit area decision (CAD / BIM / Manual) from the editor's conflict box.
+          ...(values.areaSource !== "" ? { AreaSource: values.areaSource as Room["AreaSource"] } : { AreaSource: undefined }),
           IsDeskReservable: values.deskReservable,
           IsActive: values.isActive,
         };

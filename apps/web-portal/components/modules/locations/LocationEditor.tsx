@@ -16,6 +16,7 @@ import {
 import { formRenameRequest, renameLabel } from "@/lib/location-rename";
 import { useCafmStore } from "@/lib/cafm-store";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
+import { areaConflict } from "@/lib/floor-import/areas";
 
 const label = "block text-xs font-semibold text-slate-600 mb-1";
 const input = "w-full min-w-0 rounded-lg border p-2 text-sm";
@@ -65,6 +66,7 @@ export function formValuesFor(target: LocationEditorTarget): LocationFormValues 
     ...base,
     blId: room.bl_id, levelName: room.LevelName, roomCode: room.RoomCode, name: room.Name,
     roomCategory: room.RoomCategory ?? "", unit: room.Unit ?? "", spaceType: room.SpaceType ?? "",
+    areaSource: room.AreaSource ?? "",
     usage: room.Usage ?? "", department: room.Department ?? "",
     costCenter: room.CostCenter ?? "", netArea: room.NetAreaM2 !== undefined ? String(room.NetAreaM2) : "",
     isActive: room.IsActive !== false, deskReservable: room.IsDeskReservable === true,
@@ -100,6 +102,9 @@ export function LocationEditor({
   const unitSuggestions = [...new Set(data.rooms.filter((room) => room.SiteId === activeSiteId && room.Unit).map((room) => room.Unit as string))];
   const categoryIsManaged = values.roomCategory === "" || managedCategories.includes(values.roomCategory);
   const [customCategory, setCustomCategory] = useState(!categoryIsManaged);
+  // V124 (Section 173): CAD-vs-BIM area conflict on the edited room + manual override input.
+  const conflict = target.kind === "room" && target.room ? areaConflict(target.room) : null;
+  const [manualArea, setManualArea] = useState("");
 
   const title = target.mode === "create"
     ? (target.kind === "building" ? "Add Building" : target.kind === "floor" ? "Add Floor" : "Add Room")
@@ -280,6 +285,21 @@ export function LocationEditor({
             <input className={errors.netArea ? inputError : input} value={values.netArea}
               onChange={(event) => set("netArea", event.target.value)} aria-invalid={!!errors.netArea} />
             {errors.netArea && <p className={fieldError}>{errors.netArea}</p>}
+            <p className="mt-1 text-[11px] text-slate-400">Area source: {values.areaSource || "automatic (CAD wins while the floor has an active plan, else BIM)"}</p>
+            {conflict && (
+              <div className="mt-1 rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-900">
+                <p className="font-bold">CAD says {conflict.cad} m², BIM says {conflict.bim} m² - they differ. Which is correct?</p>
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <button type="button" onClick={() => { set("netArea", String(conflict.cad)); set("areaSource", "CAD"); }} className="rounded bg-slate-800 px-2 py-1 text-white">Use CAD ({conflict.cad} m²)</button>
+                  <button type="button" onClick={() => { set("netArea", String(conflict.bim)); set("areaSource", "BIM"); }} className="rounded bg-slate-800 px-2 py-1 text-white">Use BIM ({conflict.bim} m²)</button>
+                  <input type="number" value={manualArea} onChange={(event) => setManualArea(event.target.value)} placeholder="manual m²"
+                    className="w-24 rounded border p-1" aria-label="Manual area in m²" />
+                  <button type="button" disabled={!manualArea.trim() || !Number.isFinite(Number(manualArea))}
+                    onClick={() => { set("netArea", manualArea.trim()); set("areaSource", "Manual"); }}
+                    className="rounded bg-slate-800 px-2 py-1 text-white disabled:opacity-40">Set manual</button>
+                </div>
+              </div>
+            )}
           </div>
           <div>
             <label className={label}>Department</label>

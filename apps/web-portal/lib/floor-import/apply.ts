@@ -1,5 +1,6 @@
 import type { Floor, Room, SiteId } from "@cafm/shared-schema";
 import type { CadPlan, CadPlanAuditEntry, ExtractedDesk } from "@/lib/cafm-data";
+import { chooseNetAreaByConvention } from "./areas";
 import type { FloorDiff, FloorSnapshot, ImportSummaryCounts } from "./types";
 
 // V121 (Section 170): the apply planner. Pure: given the current collections
@@ -59,15 +60,21 @@ export function buildFloorImportApply(args: FloorImportApplyArgs): FloorImportAp
   const rooms = [...args.rooms];
   const floorKey = (room: Pick<Room, "SiteId" | "bl_id" | "LevelName" | "RoomCode">) =>
     room.SiteId === siteId && room.bl_id === bl_id && room.LevelName === levelName;
+  // V124 (Section 173): the floor "has an active plan" when this import stores one
+  // or one was already active - that decides the default area winner (CAD wins).
+  const floorHasActivePlan = !!args.newPlan || args.cadPlans.some((plan) =>
+    plan.siteId === siteId && plan.buildingId === bl_id && plan.levelName === levelName && plan.status === "active");
   // 1. New rooms: inserted with geometry + attributes, never flagged missing.
   for (const entry of diff.newRooms) {
     if (!args.selectedNew.has(entry.code)) continue;
     const attr = args.attributes[entry.code] ?? {};
+    const incomingArea = entry.incoming.NetAreaM2;
     rooms.push({
       bl_id, SiteId: siteId, LevelName: levelName, RoomCode: entry.code,
       Name: entry.incoming.Name,
       // V123: BIM snapshots may carry no area/polygon - then those fields stay unset.
-      ...(entry.incoming.NetAreaM2 !== undefined ? { NetAreaM2: entry.incoming.NetAreaM2 } : {}),
+      // V124: each source also stores its own measured area (CadAreaM2 / BimAreaM2).
+      ...(incomingArea !== undefined ? { NetAreaM2: incomingArea, ...(args.sourceKind === "ifc" ? { BimAreaM2: incomingArea } : { CadAreaM2: incomingArea }) } : {}),
       ...(entry.incoming.Polygon ? { Polygon: entry.incoming.Polygon } : {}),
       PolygonSource: args.polygonSource, IsActive: true, IsDeskReservable: false,
       ...(attr.Unit?.trim() ? { Unit: attr.Unit.trim() } : {}),
@@ -80,10 +87,22 @@ export function buildFloorImportApply(args: FloorImportApplyArgs): FloorImportAp
     if (!args.selectedChanged.has(entry.code)) continue;
     const index = rooms.findIndex((room) => floorKey(room) && room.RoomCode === entry.code);
     if (index < 0) continue;
+    const room = rooms[index];
+    const incomingArea = entry.incoming.NetAreaM2;
+    // V124: store the measured area on the source's own field; the chosen
+    // NetAreaM2 follows the convention ONLY when the user has not decided
+    // (AreaSource undefined) - a decision is never silently overwritten.
+    const cadArea = args.sourceKind === "cad" && incomingArea !== undefined ? incomingArea : room.CadAreaM2;
+    const bimArea = args.sourceKind === "ifc" && incomingArea !== undefined ? incomingArea : room.BimAreaM2;
+    const netArea = room.AreaSource
+      ? room.NetAreaM2
+      : chooseNetAreaByConvention({ cadArea, bimArea, incomingArea, floorHasActivePlan, current: room.NetAreaM2 });
     rooms[index] = {
-      ...rooms[index],
+      ...room,
       ...(entry.nameChanged ? { Name: entry.incoming.Name } : {}),
-      ...(entry.incoming.NetAreaM2 !== undefined ? { NetAreaM2: entry.incoming.NetAreaM2 } : {}),
+      ...(incomingArea !== undefined ? { NetAreaM2: netArea } : {}),
+      ...(args.sourceKind === "cad" && incomingArea !== undefined ? { CadAreaM2: incomingArea } : {}),
+      ...(args.sourceKind === "ifc" && incomingArea !== undefined ? { BimAreaM2: incomingArea } : {}),
       ...(entry.incoming.Polygon ? { Polygon: entry.incoming.Polygon } : {}),
       PolygonSource: args.polygonSource,
       MissingFromPlanAt: undefined,

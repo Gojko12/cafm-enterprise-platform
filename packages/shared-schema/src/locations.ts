@@ -94,6 +94,10 @@ export const RoomSchema = z.object({
   RoomCategory: z.string().min(1).optional(),
   Usage: z.string().min(1).optional(),
   NetAreaM2: z.number().nonnegative().optional(),
+  /** V124 (Section 173): per-source measured areas beside the chosen NetAreaM2; AreaSource records an explicit user decision ("CAD" | "BIM" | "Manual"). Undefined = automatic (V91-era convention). */
+  CadAreaM2: z.number().nonnegative().optional(),
+  BimAreaM2: z.number().nonnegative().optional(),
+  AreaSource: z.enum(["CAD", "BIM", "Manual"]).optional(),
   Department: z.string().optional(),
   CostCenter: z.string().optional(),
   Polygon: GeoJSONPolygonSchema.optional(),
