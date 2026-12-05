@@ -6,6 +6,7 @@
 import type { Building, Floor, Room } from "@cafm/shared-schema";
 import { pmTargetType } from "@cafm/shared-schema";
 import type { DemoData } from "./cafm-data";
+import { roomCodeConflictMessage } from "./room-identity";
 
 export type LocationKind = "building" | "floor" | "room";
 export type AnyLocation = Building | Floor | Room;
@@ -229,10 +230,16 @@ export function validateLocationForm(
     if (!trimmed("blId")) errors.blId = "Building is required.";
     if (!trimmed("levelName")) errors.levelName = "Floor is required.";
     if (!trimmed("roomCode")) errors.roomCode = "Room code is required.";
+    // V125 (Section 174): room codes are unique across the WHOLE SITE (rooms_pkey
+    // is site + code), not just per floor - name the existing room's location.
     else if (data.rooms.some((item) =>
-        item.SiteId === siteId && item.bl_id === trimmed("blId") && item.LevelName === trimmed("levelName") && item.RoomCode === trimmed("roomCode") &&
-        !(item.bl_id === ignore?.blId && item.LevelName === ignore?.levelName && item.RoomCode === ignore?.roomCode)))
-      errors.roomCode = mode === "edit" ? "This floor already has another room with this code." : "This floor already has a room with this code.";
+        item.SiteId === siteId && item.RoomCode === trimmed("roomCode") &&
+        !(item.bl_id === ignore?.blId && item.LevelName === ignore?.levelName && item.RoomCode === ignore?.roomCode))) {
+      const clash = data.rooms.find((item) =>
+        item.SiteId === siteId && item.RoomCode === trimmed("roomCode") &&
+        !(item.bl_id === ignore?.blId && item.LevelName === ignore?.levelName && item.RoomCode === ignore?.roomCode));
+      errors.roomCode = roomCodeConflictMessage(trimmed("roomCode"), clash ?? { bl_id: "?", LevelName: "?" }, { bl_id: trimmed("blId"), LevelName: trimmed("levelName") });
+    }
     if (!trimmed("name")) errors.name = "Name is required.";
     const netArea = nonNegativeNumberOrEmpty(trimmed("netArea"));
     if (Number.isNaN(netArea)) errors.netArea = "Net area must be zero or a positive number.";

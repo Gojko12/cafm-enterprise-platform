@@ -76,6 +76,10 @@ export async function supabaseRequest(storage: SupabaseBackend, query: string, i
     const body = await response.text();
     // SQLSTATE 40001 from cafm_save_state surfaces as a conflict, whatever HTTP status the gateway picked.
     if (body.includes("State has changed; reload and resolve the conflict.")) return null;
+    // V125 (Section 174): keep the rooms_pkey body on the thrown error (same
+    // detection pattern as the revision conflict) so the route can translate it
+    // into the readable room-code message.
+    if (body.includes("rooms_pkey")) throw Object.assign(new Error(`Supabase CAFM state request failed (${response.status}): ${body}`), { status: response.status, body });
     if (response.status === 413) throw new Error("The site state is too large for the database API; the Stage B split (per-collection writes) is required.");
     throw Object.assign(new Error(`Supabase CAFM state request failed (${response.status}); check table, permissions, and configuration.`), { status: response.status });
   }

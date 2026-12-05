@@ -13,6 +13,7 @@ import { AuditAssuranceSchema } from "@/lib/equipment-inspection";
 import { SiteStakeholderTeamSchema, SiteSlaConfigSchema, CifmPersonSchema, OnboardingRequestSchema, PLATFORM_SITE_IDS, normalizeSiteId, migrateLegacySiteIds, SiteCoordinationRequirementSchema, PmCoordinationRecordSchema, PM_LegacyChecklistStandardSchema, PM_LegacyScheduleSchema, SuppressedPmOccurrenceSchema, BlueprintAuditEntrySchema, PMTargetFields, ChangeLogEntrySchema, ChangeLogSettingsSchema, SplatShowcaseSchema } from "@cafm/shared-schema";
 import { migratePmState, uniquePmsOrdersAcrossSites } from "@/lib/pm-orders";
 import { recordBlueprintRevisions } from "@/lib/pm-revisions";
+import { duplicateRoomMessage, roomsPkeyConflictMessage } from "@/lib/room-identity";
 import { migrateWorkRequestIdsTo10Digits } from "@/lib/wr-id-migration";
 import { sanitizeStateForSite } from "@/lib/site-state-sanitize";
 import { acquireWriteLock } from "@/lib/state-write-lock";
@@ -370,6 +371,11 @@ function validateSite(state: z.infer<typeof stateSchema>, site: string): string 
   if (state.users.some((user) => !Array.isArray(user.AssignedSiteIds) || user.AssignedSiteIds.length !== 1 || user.AssignedSiteIds[0] !== site)) return "users";
   // A BIM link may point at equipment that is not created yet; only the building-scoped key shape is enforced.
   if (state.bimElementLinks && Object.entries(state.bimElementLinks).some(([key, link]) => !key.startsWith(`${link.buildingId}:`))) return "bimElementLinks";
+  // V125 (Section 174): room codes are unique per SITE (rooms_pkey is
+  // (site_id, room_code)); a duplicate would kill the save with the raw DB
+  // error, so reject it here with the readable message BEFORE the save.
+  const roomConflict = duplicateRoomMessage(state.rooms, site);
+  if (roomConflict) return roomConflict;
   return null;
 }
 
@@ -444,6 +450,9 @@ export async function POST(request: Request) {
   if (!authorizeSyncRequest(request)) return reply(request, { error: "The CAFM sync API requires a valid token (CAFM_SYNC_TOKEN)." }, 401);
   let releaseLock: (() => Promise<void>) | undefined;
   let temporary: string | undefined;
+  // V125 (Section 174): the state about to be persisted, kept for the catch
+  // block so a rooms_pkey DB error can be translated with the exact locations.
+  let pendingRooms: z.infer<typeof stateSchema>["rooms"] | undefined;
   try {
     const text = await request.text();
     if (Buffer.byteLength(text) > maxBytes) return reply(request, { error: "State exceeds 32 MB." }, 413);
@@ -475,7 +484,9 @@ export async function POST(request: Request) {
       return reply(request, { error: "Admin-only feature permissions are locked." }, 403);
     parsed.data.state = sanitizeStateForSite(parsed.data.state, site);
     const invalidField = validateSite(parsed.data.state, site);
-    if (invalidField) return reply(request, { error: `State validation failed: ${invalidField}` }, 400);
+    // V125: a room-code conflict carries its own full readable message and is
+    // rejected 422-style; every other validation failure stays a 400 field key.
+    if (invalidField) return reply(request, { error: invalidField.startsWith("Room code ") ? invalidField : `State validation failed: ${invalidField}` }, invalidField.startsWith("Room code ") ? 422 : 400);
     if (parsed.data.revision !== (current?.revision ?? 0)) {
       return reply(request, { error: "State has changed; reload and resolve the conflict.", revision: current?.revision ?? 0 }, 409);
     }
@@ -515,6 +526,7 @@ export async function POST(request: Request) {
       }
     }
     const next = { revision: (current?.revision ?? 0) + 1, state: reconcileAssurance(recordBlueprintRevisions(current?.state, merged, actor.auditName)) };
+    pendingRooms = next.state.rooms;
     // V112 (Section 161): observe-mode strict equipment validation on the state
     // about to be persisted (the shared-schema EquipmentSchema the mobile app
     // enforces). Logged, never rejected; enforcement is a one-line flip once
@@ -562,7 +574,10 @@ export async function POST(request: Request) {
     return response;
   } catch (error) {
     log.error("Could not persist CAFM state", { error: error instanceof Error ? error.message : String(error) }, request);
-    return reply(request, { error: persistenceError(error) }, 500);
+    // V125 (Section 174): if the DB still raised rooms_pkey (e.g. a racing
+    // writer), translate it to the same readable message, not a generic 500.
+    const roomConflict = roomsPkeyConflictMessage(error, pendingRooms);
+    return reply(request, { error: roomConflict ?? persistenceError(error) }, 500);
   } finally {
     if (temporary) await unlink(temporary).catch((error) => log.error("Could not remove temporary state file", { error: error instanceof Error ? error.message : String(error) }, request));
     if (releaseLock) {

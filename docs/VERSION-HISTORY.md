@@ -785,3 +785,41 @@ NetAreaM2 + AreaSource, persisted by LocationsWorkbench) plus the current area
 source label; the Room Registry row shows an "area <value> · <source>" chip and
 the same CAD/BIM/manual choice inline. Verified: shared-schema build ok, typecheck
 (web-portal) clean, check-code-health passed, CRLF intact. Mobile unchanged V43.
+V125 (Section 174) room identity fix - the rooms_pkey incident class made
+impossible. Room codes are unique per SITE (DB PK rooms_pkey = site_id +
+room_code); one shared module lib/room-identity.ts (roomCodeConflictMessage,
+duplicateRoomMessage, roomsPkeyConflictMessage) gives every layer the same
+readable message: "Room code X is used both in <bl> / <floor> and in <bl> /
+<floor>; room codes must be unique across the whole site."
+1. Server guard: validateSite in app/api/cafm-state/route.ts rejects any incoming
+   state (full POST and delta merge result) with a duplicate room code per
+   site, BEFORE the save, as a readable 422 (other validation failures stay 400
+   field keys).
+2. Error surfacing: supabaseRequest (lib/server/database.ts) now keeps the
+   rooms_pkey error body on the thrown error (same detection pattern as the
+   revision conflict), and the POST catch translates it via
+   roomsPkeyConflictMessage using the state about to be saved - a real DB 23505
+   surfaces with the readable message, not a generic 500.
+3. Web editor guard: validateLocationForm (lib/locations.ts, used by
+   LocationEditor for create AND rename via LocationsWorkbench) now enforces
+   room-code uniqueness against ALL rooms of the site and names the existing
+   room's building/floor.
+4. Import wizard guard: buildFloorImportApply (lib/floor-import/apply.ts) scans
+   the result rooms per site on EVERY apply path and throws the readable
+   message; FloorPlanImportWizard catches it and refuses the whole import
+   (nothing written). The V91 prefix guard still runs first.
+5. Client observe check: cafm-store scans data.rooms per site on every push and
+   world apply; a poisoned local draft logs console.error loudly AND shows a
+   non-blocking amber banner with the codes and locations (V112 observe
+   pattern), instead of a silent retry storm.
+6. No repo test pattern exists for the route/rooms (web-portal has no route
+   tests), so per the brief the manual scenarios are: (1) create/rename a room
+   with a code that exists on another floor -> readable refusal naming the
+   collision; (2) import a DXF whose codes exist elsewhere in the site -> wizard
+   prefixes (V91) or refuses, never poisons; (3) after a day of use, no more
+   rooms_pkey 500s in the Supabase logs.
+Offline-rehearsed room-identity.ts: per-site duplicate detected with the exact
+message, other sites unaffected, rooms_pkey body translated to the same message
+(code extracted from the Key (site_id, room_code) detail), non-pkey errors
+untouched. Verified: npm run typecheck (web-portal) clean, check-code-health
+passed, CRLF intact (cafm-store 681 <= 685 legacy limit). Mobile unchanged V43.

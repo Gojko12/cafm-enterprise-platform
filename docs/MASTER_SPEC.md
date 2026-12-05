@@ -2120,3 +2120,46 @@ changes again.
 
 Versions: PLATFORM_VERSION V123 -> V124, mobile unchanged V43, VERSION-HISTORY
 entry, this section.
+## Section 174: room identity fix - the rooms_pkey incident class made impossible (V125, mobile V43)
+
+Incident 05-12: the database keys rooms by (site_id, room_code) (rooms_pkey)
+while the app treats rooms as unique per building + floor + code, so one local
+draft with the same code on two floors killed the whole save with the raw
+`duplicate key value violates unique constraint 'rooms_pkey'` (masked 409/500,
+infinite client retry storm). The server state was clean; nothing in the app
+prevented or explained it. V90 backlog item 3, now fixed at every layer with ONE
+shared readable message (lib/room-identity.ts):
+
+`Room code X is used both in <building> / <floor> and in <building> / <floor>; room codes must be unique across the whole site.`
+
+1. Server guard: validateSite (app/api/cafm-state/route.ts) rejects any incoming
+   state - full POST and delta-merge result alike - whose rooms contain a
+   duplicate code within the site, BEFORE the save, as a readable 422; other
+   validation failures keep their 400 field-key shape.
+2. DB-error translation: supabaseRequest (lib/server/database.ts) keeps the
+   rooms_pkey error body on the thrown error (same detection pattern as the
+   revision-conflict check), and the POST catch runs roomsPkeyConflictMessage
+   over the state about to be saved, extracting the code from the
+   `Key (site_id, room_code)=(...)` detail - a real 23505 surfaces readable.
+3. Web editor: validateLocationForm (lib/locations.ts; LocationEditor create +
+   rename through LocationsWorkbench) enforces site-wide room-code uniqueness
+   and names the existing room's building/floor.
+4. Import wizard: buildFloorImportApply (lib/floor-import/apply.ts) scans the
+   resulting rooms per site on every apply path (new / changed / desks) and
+   throws; FloorPlanImportWizard refuses the whole import - never writes poison.
+   The V91 prefix guard still runs first and reports renames.
+5. Client observe check (V112 pattern): cafm-store scans data.rooms per site on
+   every save push and every world apply; a poisoned draft gets a loud
+   console.error plus a non-blocking amber banner listing codes and locations.
+
+Verified (05-12-2026): room-identity helpers rehearsed offline (per-site
+duplicate -> exact message; rooms_pkey body -> same message; non-pkey errors
+untouched); npm run typecheck inside apps/web-portal clean; node
+scripts/check-code-health.cjs passed; CRLF intact in every touched file.
+Manual scenarios for Gregor: (1) create/rename a room to a code used on another
+floor -> readable refusal naming the collision; (2) import a DXF colliding with
+existing site codes -> prefixed or refused, never poisoned; (3) after a day, no
+rooms_pkey 500s in the Supabase logs.
+
+Versions: PLATFORM_VERSION V124 -> V125, mobile unchanged V43, VERSION-HISTORY
+entry, this section.

@@ -1,6 +1,7 @@
 import type { Floor, Room, SiteId } from "@cafm/shared-schema";
 import type { CadPlan, CadPlanAuditEntry, ExtractedDesk } from "@/lib/cafm-data";
 import { chooseNetAreaByConvention } from "./areas";
+import { duplicateRoomMessage } from "@/lib/room-identity";
 import type { FloorDiff, FloorSnapshot, ImportSummaryCounts } from "./types";
 
 // V121 (Section 170): the apply planner. Pure: given the current collections
@@ -155,6 +156,12 @@ export function buildFloorImportApply(args: FloorImportApplyArgs): FloorImportAp
       args.newPlan,
     ];
   }
+  // V125 (Section 174): refuse to write poison - the V91 code guard prefixes
+  // foreign codes, but if ANY duplicate (site, room code) survives (any apply
+  // path: new rooms, changed rooms, desks' room codes), throw the readable
+  // message and the caller refuses the whole import.
+  const roomConflict = duplicateRoomMessage(rooms, siteId);
+  if (roomConflict) throw new Error(roomConflict);
   const summary = {
     added: diff.newRooms.filter((entry) => args.selectedNew.has(entry.code)).length,
     updated: diff.changedRooms.filter((entry) => args.selectedChanged.has(entry.code)).length,

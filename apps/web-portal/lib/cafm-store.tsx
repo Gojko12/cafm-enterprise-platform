@@ -12,6 +12,7 @@ import { reconcileAssurance } from "./assurance-workflow";
 import { migratePmState } from "./pm-orders";
 import { mergeRemoteState, mergeUserEdits, stampChangedWorkRequests } from "./state-merge";
 import { migrateWorkRequestIdsTo10Digits } from "./wr-id-migration";
+import { duplicateRoomMessage } from "./room-identity";
 import type { GovernanceProof } from "./wr-governance-types";
 import { stateRequest, StateRequestError } from "./cafm-state-request";
 import { buildSyncDelta } from "./sync-delta";
@@ -618,6 +619,13 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
     window.location.reload();
   };
 
+  // V125 (Section 174): poisoned-draft observe check - the server rejects
+  // duplicate room codes per site with a readable 422, so a local draft with
+  // duplicates is surfaced loudly here (both save pushes and world applies flow
+  // through `data`) instead of turning into a mystery 500 retry storm.
+  const roomConflict = duplicateRoomMessage(data.rooms, site);
+  useEffect(() => { if (roomConflict) console.error("[cafm-rooms] duplicate room code in local state:", roomConflict); }, [roomConflict]);
+
   const setUserData: React.Dispatch<React.SetStateAction<DemoData>> = (update) => {
     if (pendingActor.current && pendingActor.current !== actorIdRef.current) {
       setSyncError("Wait for the previous person's pending changes to sync before editing.");
@@ -658,6 +666,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
       {stuckChange && <StuckChangeAlert message={stuckChange} onDiscard={discardStuckChanges} />}
       {!!data.pmMigrationNotes?.length && <details className="bg-amber-50 p-2 text-sm text-amber-900"><summary>PM assignment migration notes ({data.pmMigrationNotes.length})</summary>{data.pmMigrationNotes.map((note) => <p key={note}>{note}</p>)}</details>}
       {syncError && <div role="alert" className="bg-red-100 p-2 text-sm text-red-900"><span>State sync: {syncError}</span> <button type="button" onClick={() => setAlertsMuted(true)} className="ml-2 underline font-semibold">Hide alerts</button></div>}
+      {roomConflict && <div role="alert" className="bg-amber-100 p-2 text-sm text-amber-900"><span>Local draft: {roomConflict} The server rejects this state - fix the room code in Locations before saving.</span> <button type="button" onClick={() => setAlertsMuted(true)} className="ml-2 underline font-semibold">Hide alerts</button></div>}
       {cacheWarning && <div role="alert" className="bg-amber-100 p-2 text-sm text-amber-900"><span>Browser storage is full. Edits remain in memory and will sync to the server, but may be lost if the page closes before synchronization.</span> <button type="button" onClick={() => setAlertsMuted(true)} className="ml-2 underline font-semibold">Hide alerts</button></div>}
       {legacyBackup && <div role="alert" className="bg-amber-100 p-2 text-sm text-amber-900"><span>An older pending local snapshot is held in memory only and was not automatically synchronized. It will be lost when the site changes or this page closes.</span> <button type="button" onClick={() => setAlertsMuted(true)} className="ml-2 underline font-semibold">Hide alerts</button></div>}
     </>}

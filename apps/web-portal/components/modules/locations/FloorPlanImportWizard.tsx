@@ -166,15 +166,22 @@ export function FloorPlanImportWizard({ initialFloor, onClose }: { initialFloor?
   const applyImport = () => {
     if (!snapshot || !diff) return;
     setData((current) => {
-      const result = buildFloorImportApply({
-        rooms: current.rooms, desks: current.desks, floors: current.floors,
-        cadPlans: current.cadPlans ?? [], cadPlanAuditLog: current.cadPlanAuditLog ?? [],
-        siteId: activeSiteId, bl_id: blId, levelName: levelName.trim(), createFloor, floorNumber,
-        snapshot, diff, selectedNew, selectedChanged, attributes,
-        newPlan, polygonSource: source === "ifc" ? "BIM" : file ? "CAD" : "CAD Sample",
-        replaceDesks: source === "cad", sourceKind: source, fileName: file?.name ?? `${blId}.ifc`,
-        actor: activePerson, now: new Date().toISOString(),
-      });
+      let result;
+      try {
+        result = buildFloorImportApply({
+          rooms: current.rooms, desks: current.desks, floors: current.floors,
+          cadPlans: current.cadPlans ?? [], cadPlanAuditLog: current.cadPlanAuditLog ?? [],
+          siteId: activeSiteId, bl_id: blId, levelName: levelName.trim(), createFloor, floorNumber,
+          snapshot, diff, selectedNew, selectedChanged, attributes,
+          newPlan, polygonSource: source === "ifc" ? "BIM" : file ? "CAD" : "CAD Sample",
+          replaceDesks: source === "cad", sourceKind: source, fileName: file?.name ?? `${blId}.ifc`,
+          actor: activePerson, now: new Date().toISOString(),
+        });
+      } catch (error) {
+        // V125 (Section 174): collision at apply time = refuse, never write poison.
+        queueMicrotask(() => setError(error instanceof Error ? error.message : "Import refused: room code collision."));
+        return current;
+      }
       queueMicrotask(() => setDoneMessage(
         `Added ${result.summary.added} rooms, updated ${result.summary.updated}, flagged ${result.summary.flaggedMissing} as missing from the plan, replaced desks with ${result.summary.desks} extracted.` +
         (result.summary.renamedCodes.length ? ` Renamed codes: ${result.summary.renamedCodes.join(", ")}.` : "") +
