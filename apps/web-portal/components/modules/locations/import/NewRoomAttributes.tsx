@@ -36,7 +36,7 @@ export function NewRoomAttributesPanel({ entries, attributes, categories, manage
               <tr key={entry.code} className="border-t">
                 <td className="px-2 py-1 font-mono font-semibold">{entry.code}</td>
                 <td className="px-2 py-1">{entry.incoming.Name}</td>
-                <td className="px-2 py-1">{entry.incoming.NetAreaM2} m²</td>
+                <td className="px-2 py-1">{entry.incoming.NetAreaM2 ?? "?"} m²</td>
                 <td className="px-2 py-1">
                   <input value={attr.Unit ?? ""} onChange={(event) => onChange(entry.code, { ...attr, Unit: event.target.value })} placeholder="e.g. AHU room" className="w-full rounded border px-1 py-0.5" aria-label={`Unit for ${entry.code}`} />
                 </td>

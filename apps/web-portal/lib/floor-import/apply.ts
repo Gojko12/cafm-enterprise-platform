@@ -6,7 +6,7 @@ import type { FloorDiff, FloorSnapshot, ImportSummaryCounts } from "./types";
 // plus the wizard decisions, it returns the next collections; the caller puts
 // them into ONE setData (rooms + desks + floors + plans + audit together).
 
-export type PolygonSourceKind = "CAD" | "CAD Sample";
+export type PolygonSourceKind = NonNullable<Room["PolygonSource"]>;
 
 export interface NewRoomAttributes {
   Unit?: string;
@@ -33,9 +33,13 @@ export interface FloorImportApplyArgs {
   selectedChanged: ReadonlySet<string>;
   /** Per resolved code, attributes for NEW rooms only. */
   attributes: Record<string, NewRoomAttributes>;
-  /** Stored plan record when a real file was uploaded; null for the sample. */
+  /** Stored plan record when a real file was uploaded; null for the sample / BIM. */
   newPlan: CadPlan | null;
   polygonSource: PolygonSourceKind;
+  /** CAD replaces the floor's desks; BIM carries no desk data and keeps them. */
+  replaceDesks: boolean;
+  /** "cad" (upload/sample) or "ifc" - only feeds the audit entry wording. */
+  sourceKind: "cad" | "ifc";
   fileName: string;
   actor: string;
   now: string;
@@ -61,7 +65,10 @@ export function buildFloorImportApply(args: FloorImportApplyArgs): FloorImportAp
     const attr = args.attributes[entry.code] ?? {};
     rooms.push({
       bl_id, SiteId: siteId, LevelName: levelName, RoomCode: entry.code,
-      Name: entry.incoming.Name, NetAreaM2: entry.incoming.NetAreaM2, Polygon: entry.incoming.Polygon,
+      Name: entry.incoming.Name,
+      // V123: BIM snapshots may carry no area/polygon - then those fields stay unset.
+      ...(entry.incoming.NetAreaM2 !== undefined ? { NetAreaM2: entry.incoming.NetAreaM2 } : {}),
+      ...(entry.incoming.Polygon ? { Polygon: entry.incoming.Polygon } : {}),
       PolygonSource: args.polygonSource, IsActive: true, IsDeskReservable: false,
       ...(attr.Unit?.trim() ? { Unit: attr.Unit.trim() } : {}),
       ...(attr.RoomCategory?.trim() ? { RoomCategory: attr.RoomCategory.trim() } : {}),
@@ -76,7 +83,9 @@ export function buildFloorImportApply(args: FloorImportApplyArgs): FloorImportAp
     rooms[index] = {
       ...rooms[index],
       ...(entry.nameChanged ? { Name: entry.incoming.Name } : {}),
-      NetAreaM2: entry.incoming.NetAreaM2, Polygon: entry.incoming.Polygon, PolygonSource: args.polygonSource,
+      ...(entry.incoming.NetAreaM2 !== undefined ? { NetAreaM2: entry.incoming.NetAreaM2 } : {}),
+      ...(entry.incoming.Polygon ? { Polygon: entry.incoming.Polygon } : {}),
+      PolygonSource: args.polygonSource,
       MissingFromPlanAt: undefined,
     };
   }
@@ -92,9 +101,11 @@ export function buildFloorImportApply(args: FloorImportApplyArgs): FloorImportAp
       rooms[index] = { ...room, MissingFromPlanAt: now };
     }
   }
-  // 4. Desks: replaced for this floor only.
-  const desks = args.desks.filter((desk) => !(desk.SiteId === siteId && desk.bl_id === bl_id && desk.LevelName === levelName));
-  desks.push(...snapshot.desks.map((desk) => ({
+  // 4. Desks: CAD replaces them for this floor only; BIM keeps the existing ones.
+  const desks = args.replaceDesks
+    ? args.desks.filter((desk) => !(desk.SiteId === siteId && desk.bl_id === bl_id && desk.LevelName === levelName))
+    : args.desks;
+  if (args.replaceDesks) desks.push(...snapshot.desks.map((desk) => ({
     id: JSON.stringify([siteId, bl_id, levelName, desk.desk_id]),
     SiteId: siteId,
     bl_id,
@@ -134,9 +145,9 @@ export function buildFloorImportApply(args: FloorImportApplyArgs): FloorImportAp
   };
   const auditEntry: CadPlanAuditEntry = {
     id: crypto.randomUUID(),
-    planId: args.newPlan?.id ?? "sample-import",
+    planId: args.newPlan?.id ?? (args.sourceKind === "ifc" ? "bim-import" : "sample-import"),
     siteId,
-    action: args.newPlan ? "uploaded" : "sample-imported",
+    action: args.newPlan ? "uploaded" : args.sourceKind === "ifc" ? "bim-imported" : "sample-imported",
     fileName: args.fileName,
     actor: args.actor,
     at: now,

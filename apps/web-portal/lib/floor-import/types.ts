@@ -6,12 +6,16 @@ import type { GeoJSONPolygon, Room } from "@cafm/shared-schema";
 // (site, building, floor); CAD and BIM are just two producers of the same
 // snapshot, so the differ, the code guard and the apply planner are shared.
 
-/** One room as extracted from a plan source. */
+/**
+ * One room as extracted from a plan source. CAD (DXF) always delivers area +
+ * polygon; BIM (IFC, V123) delivers code/name and the area only when the model
+ * carries a NetFloorArea quantity - both fields stay optional for that.
+ */
 export interface SnapshotRoom {
   RoomCode: string;
   Name: string;
-  NetAreaM2: number;
-  Polygon: GeoJSONPolygon;
+  NetAreaM2?: number;
+  Polygon?: GeoJSONPolygon;
 }
 
 /** One desk as extracted from a plan source. */

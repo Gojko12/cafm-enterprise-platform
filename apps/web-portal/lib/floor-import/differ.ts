@@ -30,9 +30,11 @@ export function computeFloorDiff(snapshot: FloorSnapshot, siteRooms: readonly Ro
       newRooms.push({ incoming, code });
       continue;
     }
-    const areaDelta = Math.abs(incoming.NetAreaM2 - (existing.NetAreaM2 ?? 0));
+    // V123: BIM snapshots may carry no area - then only the name can trigger a change.
+    const hasArea = typeof incoming.NetAreaM2 === "number" && typeof existing.NetAreaM2 === "number";
+    const areaDelta = hasArea ? Math.abs((incoming.NetAreaM2 as number) - (existing.NetAreaM2 as number)) : 0;
     const nameChanged = existing.Name.trim().toLowerCase() !== incoming.Name.trim().toLowerCase();
-    if (areaDelta > areaTolerance(existing.NetAreaM2) || nameChanged) {
+    if ((hasArea && areaDelta > areaTolerance(existing.NetAreaM2)) || nameChanged) {
       changedRooms.push({ room: existing, incoming, code, areaDelta, nameChanged });
     }
   }

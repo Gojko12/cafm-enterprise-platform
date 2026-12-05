@@ -6,6 +6,7 @@ import { useCafmStore } from "@/lib/cafm-store";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
 import type { CadPlan } from "@/lib/cafm-data";
 import { parseCadSource, storeCadPlanFile } from "@/lib/floor-import/cad-source";
+import { fetchIfcModelInfo, fetchIfcModelText, parseIfcModel, produceIfcSnapshot, type IfcModelInfo } from "@/lib/floor-import/ifc-source";
 import { computeFloorDiff } from "@/lib/floor-import/differ";
 import { parsePlanFileName } from "@/lib/floor-import/metadata";
 import { buildFloorImportApply, type NewRoomAttributes } from "@/lib/floor-import/apply";
@@ -27,8 +28,14 @@ export function FloorPlanImportWizard({ initialFloor, onClose }: { initialFloor?
   const { data, setData } = useCafmStore();
   const { activeSiteId, activePerson } = useSiteContext();
   const [step, setStep] = useState<Step>("file");
+  const [source, setSource] = useState<"cad" | "ifc">("cad");
   const [file, setFile] = useState<File | null>(null);
   const [snapshot, setSnapshot] = useState<FloorSnapshot | null>(null);
+  // V123 (Section 172): BIM source state - probed model per building, loaded text + storeys.
+  const [ifcModels, setIfcModels] = useState<Record<string, IfcModelInfo | null | undefined>>({});
+  const [ifcText, setIfcText] = useState("");
+  const [ifcStoreys, setIfcStoreys] = useState<string[]>([]);
+  const [ifcLoading, setIfcLoading] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [blId, setBlId] = useState(initialFloor?.bl_id ?? "");
@@ -57,6 +64,42 @@ export function FloorPlanImportWizard({ initialFloor, onClose }: { initialFloor?
   const existingFloor = floors.some((entry) => entry.bl_id === blId && entry.LevelName === levelName);
   const targetValid = blId.trim() !== "" && levelName.trim() !== "" && (!createFloor || !existingFloor);
 
+  // V123: probe which buildings of this site have an IFC model (runtime upload or bundled).
+  React.useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const entries = await Promise.all(buildings.map(async (building) => {
+        try { return [building.bl_id, await fetchIfcModelInfo(activeSiteId, building.bl_id)] as const; }
+        catch { return [building.bl_id, null] as const; }
+      }));
+      if (!cancelled) setIfcModels(Object.fromEntries(entries));
+    })();
+    return () => { cancelled = true; };
+  }, [buildings, activeSiteId]);
+
+  const loadIfcModel = async (buildingId: string) => {
+    const info = ifcModels[buildingId];
+    if (!info || ifcLoading) return;
+    setIfcLoading(buildingId);
+    setError("");
+    try {
+      const text = await fetchIfcModelText(activeSiteId, buildingId, info);
+      const parsed = parseIfcModel(text);
+      setIfcText(text);
+      setIfcStoreys(parsed.storeys);
+      setBlId(buildingId);
+      const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+      const matched = parsed.storeys.find((storey) => floors.some((floor) => floor.bl_id === buildingId && normalize(floor.LevelName) === normalize(storey)));
+      setLevelName(initialFloor?.bl_id === buildingId && initialFloor ? initialFloor.LevelName : matched ?? parsed.storeys[0] ?? "");
+      setCreateFloor(false);
+      setStep("metadata");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load the BIM model.");
+    } finally {
+      setIfcLoading("");
+    }
+  };
+
   const toggleIn = (setter: React.Dispatch<React.SetStateAction<Set<string>>>) => (code: string) =>
     setter((prev) => { const next = new Set(prev); if (next.has(code)) next.delete(code); else next.add(code); return next; });
 
@@ -84,18 +127,26 @@ export function FloorPlanImportWizard({ initialFloor, onClose }: { initialFloor?
   };
 
   const continueFromMetadata = async () => {
-    if (!snapshot || !targetValid) return;
+    if (!targetValid) return;
     setBusy(true);
     setError("");
     try {
       let plan: CadPlan | null = null;
       let note = "";
-      if (file) {
+      let nextSnapshot = snapshot;
+      if (source === "ifc") {
+        // V123: build the snapshot from the loaded IFC text for the chosen storey.
+        nextSnapshot = produceIfcSnapshot(ifcText, ifcStoreys.length > 0 ? levelName.trim() : null);
+        if (nextSnapshot.rooms.length === 0) throw new Error("The model has no spaces on the chosen floor/storey.");
+        setSnapshot(nextSnapshot);
+        note = "BIM (IFC) import: no plan file is stored and existing desks are kept (the model carries no desks).";
+      } else if (file) {
         const stored = await storeCadPlanFile(file, activeSiteId, blId, levelName.trim(), activePerson);
         plan = stored.plan;
         note = stored.note;
       }
-      const nextDiff = computeFloorDiff(snapshot, data.rooms, activeSiteId, blId, levelName.trim());
+      if (!nextSnapshot) throw new Error("No source loaded.");
+      const nextDiff = computeFloorDiff(nextSnapshot, data.rooms, activeSiteId, blId, levelName.trim());
       setNewPlan(plan);
       setPlanNote(note);
       setDiff(nextDiff);
@@ -120,7 +171,8 @@ export function FloorPlanImportWizard({ initialFloor, onClose }: { initialFloor?
         cadPlans: current.cadPlans ?? [], cadPlanAuditLog: current.cadPlanAuditLog ?? [],
         siteId: activeSiteId, bl_id: blId, levelName: levelName.trim(), createFloor, floorNumber,
         snapshot, diff, selectedNew, selectedChanged, attributes,
-        newPlan, polygonSource: file ? "CAD" : "CAD Sample", fileName: file?.name ?? "sample.dxf",
+        newPlan, polygonSource: source === "ifc" ? "BIM" : file ? "CAD" : "CAD Sample",
+        replaceDesks: source === "cad", sourceKind: source, fileName: file?.name ?? `${blId}.ifc`,
         actor: activePerson, now: new Date().toISOString(),
       });
       queueMicrotask(() => setDoneMessage(
@@ -140,20 +192,48 @@ export function FloorPlanImportWizard({ initialFloor, onClose }: { initialFloor?
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
       <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b px-4 py-3">
-          <h2 className="text-base font-semibold">Import floor plan (CAD)</h2>
+          <h2 className="text-base font-semibold">Import floor plan</h2>
           <button onClick={onClose} className="rounded border px-2 py-0.5 text-xs">Close</button>
         </div>
         <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3 text-sm">
           {step === "file" && (
             <div className="space-y-2">
-              <p className="text-xs text-slate-600">Pick a DXF drawing, or generate a sample. The import is reviewed before anything is written.</p>
-              <div className="flex flex-wrap gap-2">
-                <label className="cursor-pointer rounded bg-blue-600 px-3 py-2 text-sm text-white">
-                  Upload DXF
-                  <input type="file" accept=".dxf" className="hidden" disabled={busy} onChange={(event) => { const picked = event.target.files?.[0]; event.target.value = ""; if (picked) void parseFile(picked); }} />
+              <p className="text-xs text-slate-600">Choose the source. The import is always reviewed before anything is written.</p>
+              <div className="flex gap-2 text-xs">
+                <label className={`flex cursor-pointer items-center gap-1 rounded border px-2 py-1 ${source === "cad" ? "border-blue-600 bg-blue-50" : ""}`}>
+                  <input type="radio" name="import-source" checked={source === "cad"} onChange={() => setSource("cad")} /> CAD drawing (DXF)
                 </label>
-                <button type="button" disabled={busy} onClick={() => void parseFile()} className="rounded border border-blue-600 px-3 py-2 text-sm text-blue-600 disabled:opacity-50">Generate sample DXF</button>
+                <label className={`flex cursor-pointer items-center gap-1 rounded border px-2 py-1 ${source === "ifc" ? "border-blue-600 bg-blue-50" : ""}`}>
+                  <input type="radio" name="import-source" checked={source === "ifc"} onChange={() => setSource("ifc")} /> BIM model (IFC)
+                </label>
               </div>
+              {source === "cad" && (
+                <div className="flex flex-wrap gap-2">
+                  <label className="cursor-pointer rounded bg-blue-600 px-3 py-2 text-sm text-white">
+                    Upload DXF
+                    <input type="file" accept=".dxf" className="hidden" disabled={busy} onChange={(event) => { const picked = event.target.files?.[0]; event.target.value = ""; if (picked) void parseFile(picked); }} />
+                  </label>
+                  <button type="button" disabled={busy} onClick={() => void parseFile()} className="rounded border border-blue-600 px-3 py-2 text-sm text-blue-600 disabled:opacity-50">Generate sample DXF</button>
+                </div>
+              )}
+              {source === "ifc" && (
+                <div className="space-y-2">
+                  <p className="text-xs text-slate-600">Pick a building with a model (runtime upload or bundled), then load it. If no model file is available for a building, it is listed as unavailable.</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select value={blId} onChange={(event) => setBlId(event.target.value)} className="rounded border p-1 text-sm" aria-label="BIM building">
+                      <option value="">Select building</option>
+                      {buildings.map((building) => {
+                        const info = ifcModels[building.bl_id];
+                        const available = info === undefined ? undefined : !!info;
+                        return <option key={building.bl_id} value={building.bl_id} disabled={available === false}>{building.bl_id} · {building.Name}{available === undefined ? " (checking…)" : available ? ` (${info?.fileName})` : " (no model file available)"}</option>;
+                      })}
+                    </select>
+                    <button type="button" disabled={!blId || !ifcModels[blId] || !!ifcLoading} onClick={() => void loadIfcModel(blId)} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">
+                      {ifcLoading === blId ? "Loading model…" : "Load BIM model"}
+                    </button>
+                  </div>
+                </div>
+              )}
               {busy && <p className="text-xs">Extracting rooms...</p>}
               {error && <p role="alert" className="text-xs text-rose-700">{error}</p>}
             </div>
@@ -168,10 +248,11 @@ export function FloorPlanImportWizard({ initialFloor, onClose }: { initialFloor?
                 </select>
               </label>
               {!createFloor && (
-                <label className="block text-xs">Floor
+                <label className="block text-xs">{source === "ifc" ? "Storey (floor) in the model" : "Floor"}
                   <select value={levelName} onChange={(event) => setLevelName(event.target.value)} className="mt-1 block w-full rounded border p-1 text-sm" aria-label="Floor">
                     <option value="">Select floor</option>
-                    {floors.filter((entry) => entry.bl_id === blId).map((entry) => <option key={entry.LevelName} value={entry.LevelName}>{entry.LevelName}</option>)}
+                    {(source === "ifc" ? ifcStoreys : floors.filter((entry) => entry.bl_id === blId).map((entry) => entry.LevelName))
+                      .map((name) => <option key={name} value={name}>{name}{source === "ifc" && floors.some((entry) => entry.bl_id === blId && entry.LevelName === name) ? " (existing floor)" : ""}</option>)}
                   </select>
                 </label>
               )}
@@ -208,10 +289,13 @@ export function FloorPlanImportWizard({ initialFloor, onClose }: { initialFloor?
             <div className="space-y-2 text-xs">
               <h3 className="text-sm font-semibold">Review - this is exactly what will be written in one save:</h3>
               <ul className="list-disc space-y-1 pl-5">
+                <li>Source: {source === "ifc" ? `BIM model (IFC) of ${blId}` : file ? `CAD file ${file.name}` : "CAD sample"}</li>
                 <li>Add {newSelected.length} new room(s): {newSelected.map((entry) => entry.code).join(", ") || "none"}</li>
                 <li>Update {selectedChanged.size} changed room(s): {diff.changedRooms.filter((entry) => selectedChanged.has(entry.code)).map((entry) => entry.code).join(", ") || "none"}</li>
                 <li>Flag {diff.missingRooms.length} room(s) as missing from the plan (kept, not deleted): {diff.missingRooms.map((entry) => entry.room.RoomCode).join(", ") || "none"}</li>
-                <li>Replace the desks of {blId} / {levelName.trim()} with {snapshot?.desks.length ?? 0} extracted desk(s)</li>
+                {source === "cad"
+                  ? <li>Replace the desks of {blId} / {levelName.trim()} with {snapshot?.desks.length ?? 0} extracted desk(s)</li>
+                  : <li>Keep the existing desks of {blId} / {levelName.trim()} (a BIM model carries no desk data)</li>}
                 {createFloor && !existingFloor && <li>Create floor {levelName.trim()} (number {floorNumber}) in {blId}</li>}
                 {newPlan && <li>Store "{newPlan.fileName}" as the active plan for {blId} / {levelName.trim()} (previous active plan becomes superseded)</li>}
                 {diff.resolution.renamedCodes.length > 0 && <li>Site-unique code renames: {diff.resolution.renamedCodes.join(", ")}</li>}

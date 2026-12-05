@@ -40,7 +40,7 @@ export function DiffReviewPanel({ diff, selectedNew, selectedChanged, onToggleNe
           <span className="font-mono font-semibold">{entry.code}</span>
           {entry.code !== entry.incoming.RoomCode && <span className="text-amber-700">renamed from {entry.incoming.RoomCode}</span>}
           <span className="flex-1 truncate">{entry.incoming.Name}</span>
-          <span className="text-slate-500">{entry.incoming.NetAreaM2} m²</span>
+          <span className="text-slate-500">{entry.incoming.NetAreaM2 ?? "?"} m²</span>
         </>,
       )))}
       {section(`Missing from drawing (kept + flagged)`, diff.missingRooms.length, diff.missingRooms.length === 0 ? <p className="px-1 py-1 text-xs text-slate-500">Every CAFM room of this floor is in the drawing.</p> : diff.missingRooms.map((entry) => (
@@ -60,7 +60,7 @@ export function DiffReviewPanel({ diff, selectedNew, selectedChanged, onToggleNe
         <>
           <span className="font-mono font-semibold">{entry.code}</span>
           <span className="flex-1 truncate">{entry.nameChanged ? <>{entry.room.Name} → {entry.incoming.Name}</> : entry.incoming.Name}</span>
-          <span className="text-slate-500">{entry.room.NetAreaM2 ?? "?"} → {entry.incoming.NetAreaM2} m² (Δ {entry.areaDelta.toFixed(2)})</span>
+          <span className="text-slate-500">{entry.room.NetAreaM2 ?? "?"} → {entry.incoming.NetAreaM2 ?? "?"} m²{entry.room.NetAreaM2 != null && entry.incoming.NetAreaM2 != null ? ` (Δ ${entry.areaDelta.toFixed(2)})` : ""}</span>
         </>,
       )))}
     </div>

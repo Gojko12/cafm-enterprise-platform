@@ -97,7 +97,8 @@ export const RoomSchema = z.object({
   Department: z.string().optional(),
   CostCenter: z.string().optional(),
   Polygon: GeoJSONPolygonSchema.optional(),
-  PolygonSource: z.enum(["Demo", "CAD", "CAD Sample"]).optional(),
+  // V123 (Section 172): "BIM" marks geometry/records last written by an IFC import.
+  PolygonSource: z.enum(["Demo", "CAD", "CAD Sample", "BIM"]).optional(),
   /** V121 (Section 170): free-text unit label for imported rooms (directory suggestions arrive in V122). */
   Unit: z.string().optional(),
   /** V122 (Section 171): spatial type of the location - NOT the room Category. */

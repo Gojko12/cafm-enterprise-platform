@@ -747,3 +747,23 @@ attributes table (V121 step 3) now uses the managed list for Category when it
 exists, else keeps the free-text input with existing values. Verified: shared-
 schema build ok, npm run typecheck (web-portal) clean, check-code-health passed,
 CRLF intact. Mobile unchanged V43.
+V123 (Section 172) BIM (IFC) as second source in the same import wizard (Mission B
+phase 3). The wizard's first step now offers "CAD drawing (DXF)" or "BIM model
+(IFC)"; both feed the SAME diff engine, review UI and apply path. New
+lib/floor-import/ifc-source.ts: a STEP text scanner (no web-ifc WASM, the V101
+RoomRegistry approach extended) that extracts IfcSpace code/name, storey via
+IfcRelAggregates AND IfcRelContainedInSpatialStructure, and NetFloorArea via
+IfcRelDefinesByProperties -> IfcPropertySet -> IfcPropertySingleValue ->
+IfcQuantityArea when the model carries it (bundled models do not). Model files:
+runtime uploads via /api/bim-models (reusing the bridge's fetchIfcBuffer with its
+IndexedDB cache), bundled models via /bim/<bl_id>.ifc.gz + gunzipBytes; the UI
+states clearly when no model file is available for a building. SnapshotRoom's
+NetAreaM2/Polygon are now optional (BIM delivers area only when present, no
+polygon); the differ only compares areas when both sides have one. BIM imports
+keep the floor's desks (replaceDesks=false) and store no CAD plan; the audit
+entry action is "bim-imported". PolygonSource enum gains "BIM" (RoomSchema
+extended; Registry chips display it generically). Offline parser rehearsal on the
+real bundled models: 02-S_V1 -> 275 spaces across 8 storeys (Ground Floor: 29
+rooms), S01-BL-2 -> 213 spaces across 29 storeys; unknown floor throws. Verified:
+shared-schema build ok, typecheck (web-portal) clean, check-code-health passed,
+CRLF intact. Mobile unchanged V43.

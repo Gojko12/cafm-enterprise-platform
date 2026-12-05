@@ -2040,3 +2040,42 @@ attributes table picks from the managed list.
 
 Versions: PLATFORM_VERSION V121 -> V122, mobile unchanged V43, VERSION-HISTORY
 entry, this section.
+## Section 172: BIM (IFC) as second source in the same import wizard (V123, mobile V43)
+
+Mission B phase 3. ONE diff engine, TWO sources: the import wizard's first step
+now offers "CAD drawing (DXF)" or "BIM model (IFC)"; both produce the same floor
+snapshot and flow through the same metadata step, diff review, attributes table
+and single-setData apply.
+
+New lib/floor-import/ifc-source.ts - no second IFC parser and no web-ifc WASM in
+the wizard: the STEP text is scanned directly (the V101 RoomRegistry IFCSPACE
+scan, extended) for IfcSpace code (Name) / human name (Description/LongName),
+storey via IfcRelAggregates AND IfcRelContainedInSpatialStructure (both occur in
+the wild; the bundled models use RelAggregates), and NetFloorArea via
+IfcRelDefinesByProperties -> IfcPropertySet -> IfcPropertySingleValue ->
+IfcQuantityArea when the model carries quantities (the bundled models do not).
+Model files: runtime uploads via /api/bim-models reusing the bridge's
+fetchIfcBuffer (IndexedDB-cached), bundled models via /bim/<bl_id>.ifc.gz with
+gunzipBytes; when no model file exists for a building the wizard says so in the
+source step ("no model file available") and the load button stays disabled.
+
+Engine adjustments: SnapshotRoom.NetAreaM2/Polygon are optional now (BIM gives
+area only when present, never a polygon); the differ compares areas only when
+both sides have one (name changes still flag); the apply writes only present
+fields. BIM imports keep the floor's desks (replaceDesks=false) and store no CAD
+plan; the audit entry gets action "bim-imported" / planId "bim-import". PolygonSource
+enum gains "BIM" (RoomSchema extended, shared-schema rebuilt; the Room Registry
+chip renders any PolygonSource value, so "BIM" shows without further changes).
+
+Offline rehearsal on the real bundled models: 02-S_V1.ifc.gz -> 275 IfcSpaces
+across 8 storeys (Ground Floor: 29 rooms, codes 001..), S01-BL-2.ifc.gz -> 213
+spaces across 29 storeys (L1 - Block 35: 22 rooms, names like "Restroom");
+produceIfcSnapshot throws a clear error for a floor the model does not have.
+
+Verified (05-12-2026): shared-schema build ok, npm run typecheck inside
+apps/web-portal clean, node scripts/check-code-health.cjs passed, CRLF intact in
+every touched file. Manual scenario for Gregor: run the wizard against a bundled
+model (02-S_V1 or S01-BL-2), pick a storey, review the diff, apply.
+
+Versions: PLATFORM_VERSION V122 -> V123, mobile unchanged V43, VERSION-HISTORY
+entry, this section.
