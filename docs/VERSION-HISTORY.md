@@ -861,3 +861,58 @@ The V116 write-side delta had no read mirror: every watcher re-read the full
    dist + public/mobile). Verified: check-code-health passed (cafm-store kept
    at 683 <= 685), web typecheck clean, mobile type-check shows only the
    pre-existing TableColumns TS2307, CRLF intact.
+
+V127 (Section 176) sync control - the administrator's freeze and reload lever.
+The 500-loop incident class (a poisoned tab hammering /api/cafm-state) had no
+off switch. Now a control record per site plus one global ("*") record lives
+OUTSIDE the state save pipeline, next to the revision, same storage seam as
+the V126 change log:
+1. Server record { siteId, mode: normal|readonly|reload, reloadEpoch, message,
+   updatedAt, updatedBy, history (cap 50) } in lib/server/sync-control.ts.
+   Storage: disk/temporary backends keep a sidecar cafm-sync-control.json;
+   the Supabase backend uses the new dedicated table cafm_sync_control
+   proposed in scripts/supabase-v127-sync-control.sql (house SQL rules:
+   idempotent, one transaction, RLS on/no policies, service_role-only grants,
+   rollback notes, 9a-9k verification; REHEARSED offline on embedded
+   PostgreSQL 18.7, ALL 11 PASS; NOT pasted - until then the route probes the
+   table once and falls back to an in-memory per-instance record, always
+   safe). A site's effective control is its own record, else the global one,
+   else normal.
+2. Every /api/cafm-state response (GET full/unchanged/delta, POST, and every
+   error body) carries syncControl { mode, reloadEpoch, message }. GET and
+   POST refresh the control right after backend resolution, before the
+   V94/V126 fast paths.
+3. POST in readonly mode is refused with 409 "Maintenance mode: editing is
+   paused by the administrator: <message>"; reads continue untouched.
+4. A reloadEpoch increase (mode "reload" always bumps it) makes every client
+   run the V93 reload flow exactly once per epoch: web discards the local
+   draft keys and reloads (one-time "Resynced by the administrator" banner);
+   mobile deletes PENDING syncQueue/photoQueue entries, drops the known
+   revision (next poll = full GET) and raises a toast.
+5. Admin UI: Administration > Sync Control (SuperAdmin only, enforced again
+   server-side via the actor registry): scope select incl. ALL SITES (*), mode
+   radio, message, window.confirm spelling out the effect, stored-records
+   overview and the per-scope audit trail (latest first, cap 50). API:
+   GET/POST /api/cafm-sync-control (new route, outside the state pipeline so
+   it works exactly when saves are broken).
+6. Web client: lib/sync-control.ts owns the storage-key prefixes (single
+   source of truth for cafm-store), the per-site control cache
+   (useSyncExternalStore) and the reload apply; cafm-state-request.ts attaches
+   the envelope control on every ok response, pre-checks POST readonly
+   locally with the same 409 message; components/common/SyncControlAlerts.tsx
+   renders the readonly banner + resync notice (and now hosts the V125
+   room-conflict banner, keeping cafm-store at 679 <= 685).
+7. Mobile: lib/sync-control.ts (applyResponseSyncControl/applyMobileSyncControl,
+   seen epoch in syncMetadata "reloadEpoch:<site>"); portal-sync.ts response
+   schema carries syncControl, applies it before even the unchanged fast path,
+   pre-checks POST readonly, and never retries a maintenance 409. Mobile
+   V44 -> V45 (version.ts + sw.js cafm-mobile-v45; build-cloud regenerated).
+   portal-sync.ts kept at 590 <= 600 by delegating to lib/sync-control.ts.
+Verified: check-code-health passed, web typecheck clean, mobile type-check
+shows only the pre-existing TableColumns TS2307, portal-sync tests 11 pass /
+12 pre-existing WP-7 shim failures (unchanged), build-cloud ok, CRLF intact.
+Manual scenarios for Gregor: (1) set Read-only -> every device refuses saves
+with the maintenance banner within one poll cycle (1-15s), reads continue;
+(2) Force reload -> every open tab/device discards drafts and resyncs once,
+with the resync banner/toast; (3) a poisoned tab is healed by Force reload;
+(4) the audit trail records every change with actor and timestamp.

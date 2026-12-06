@@ -45,6 +45,7 @@ const NAV_ITEMS = [
     { href: "/admin/room-registry", label: "Room Registry", icon: DoorClosed },
     { href: "/admin/room-categories", label: "Room Categories", icon: Tag },
     { href: "/admin/edu-feedback", label: "Educational Feedback", icon: GraduationCap },
+    { href: "/admin/sync-control", label: "Sync Control", icon: Cog },
     { href: "/sla-settings", label: "SLA Settings", icon: Gauge },
     { href: "/change-log", label: "Change Log", icon: ScrollText },
   ]},

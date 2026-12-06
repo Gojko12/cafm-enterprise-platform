@@ -2221,3 +2221,80 @@ across restarts (in-memory until then).
 
 Versions: PLATFORM_VERSION V125 -> V126, mobile V43 -> V44, VERSION-HISTORY
 entry, this section.
+
+## Section 176: sync control - the administrator's freeze and reload lever (V127, mobile V45)
+
+Section 175 made reads cheap; this section makes the failure mode of the
+whole sync pipeline administrable. A poisoned tab used to hammer
+/api/cafm-state into 500s with no off switch (the V119 incident). The sync
+control is stored OUTSIDE the state save pipeline - next to the revision, same
+seam as the V126 change log - so it works exactly when saves are broken.
+
+Design (locked):
+1. Control record, one per site plus one global ("*"): { siteId, mode:
+   "normal" | "readonly" | "reload", reloadEpoch, message, updatedAt,
+   updatedBy, history (cap 50) }. Effective control for a site = its own
+   record, else the global record, else normal. lib/server/sync-control.ts.
+   Storage: disk/temporary backends keep a sidecar cafm-sync-control.json;
+   the Supabase backend uses the dedicated table public.cafm_sync_control
+   proposed in scripts/supabase-v127-sync-control.sql (idempotent, one
+   transaction, RLS on with no policies, service_role-only grants, rollback
+   notes, 9a-9k checks; rehearsed offline on embedded PostgreSQL 18.7 - ALL
+   11 PASS; NOT pasted yet). Until the paste, the route probes the table once
+   and falls back to an in-memory per-instance record; both backends always
+   work and nothing here required SQL changes by the agent.
+2. Every /api/cafm-state response - GET full/unchanged/delta, POST, and every
+   error body - carries syncControl { mode, reloadEpoch, message }. GET and
+   POST refresh the control right after backend resolution, before the
+   V94/V126 fast paths, so the signal rides even the few-byte envelopes.
+3. POST in readonly mode is refused with 409 "Maintenance mode: editing is
+   paused by the administrator: <message>"; reads continue untouched. The
+   write lock, envelope validation and the strict stateSchema are unchanged.
+4. reloadEpoch: "reload" always bumps it. A client that sees an epoch it has
+   not seen runs the V93 reload flow exactly once per epoch: web stores the
+   epoch in localStorage (cafm-reload-epoch:<site>), leaves a one-time notice
+   (cafm-resync-notice:<site>), removes the three per-site draft keys and
+   reloads; mobile stores the epoch in syncMetadata, deletes PENDING
+   syncQueue/photoQueue entries (drafts), drops the known revision so the
+   next poll is a full GET, and raises a toast. One reload per epoch per
+   device; within one poll cycle (1-15 s) fleet-wide.
+5. Admin UI: Administration > Sync Control (nav entry in MainLayout), page
+   gated to SuperAdmin and the API enforcing the same role server-side via
+   resolveRequestActor: scope select including ALL SITES (*), mode radio
+   (normal/readonly/reload), message input, window.confirm spelling out the
+   effect, stored-records overview and the per-scope audit trail (latest
+   first, cap 50, dates DD-MM-YYYY). API: GET/POST /api/cafm-sync-control
+   (app/api/cafm-sync-control/route.ts), deliberately outside the state
+   pipeline.
+6. Web client: lib/sync-control.ts is the single source of truth for the
+   storage-key prefixes (STORAGE_KEY/PENDING_KEY/BASE_KEY, imported by
+   cafm-store), the per-site control cache (subscribeSyncControl/getSyncControl
+   for useSyncExternalStore), the envelope parse and the reload apply.
+   lib/cafm-state-request.ts attaches the envelope control on every ok
+   response, runs the reload apply, and pre-checks POST readonly locally with
+   the same 409 maintenance message. components/common/SyncControlAlerts.tsx
+   renders the readonly amber banner and the one-time emerald resync notice
+   (and now hosts the V125 room-conflict banner; cafm-store.tsx stays at
+   679 <= 685 lines).
+7. Mobile: lib/sync-control.ts (getMobileSyncControl/setMobileSyncControl/
+   applyMobileSyncControl/applyResponseSyncControl, maintenanceMessage);
+   portal-sync.ts response schema carries syncControl, applies it before even
+   the unchanged fast path returns, pre-checks POST readonly in request(),
+   and the synchronizePortal retry loop never retries a maintenance 409.
+   portal-sync.ts kept at 590 <= 600 lines by delegating to sync-control.ts.
+   Mobile V44 -> V45 (version.ts + sw.js cache prefix cafm-mobile-v45,
+   build-cloud regenerated dist + public/mobile).
+
+Verified (05-12-2026): check-code-health passed, web typecheck clean, mobile
+type-check shows only the pre-existing TableColumns TS2307, portal-sync tests
+11 pass / 12 pre-existing WP-7 shim failures (unchanged), build-cloud ok,
+CRLF intact. Manual scenarios for Gregor: (1) Sync Control > Read-only -> all
+devices refuse saves with the maintenance banner within one poll cycle,
+reads continue; (2) Force reload -> every open tab/device discards drafts and
+resyncs exactly once, resync banner/toast shown; (3) a poisoned tab is healed
+by Force reload; (4) the audit trail lists every change with actor and time.
+After pasting scripts/supabase-v127-sync-control.sql the control becomes
+durable across restarts (in-memory per instance until then).
+
+Versions: PLATFORM_VERSION V126 -> V127, mobile V44 -> V45, VERSION-HISTORY
+entry, this section.

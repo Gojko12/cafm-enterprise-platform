@@ -13,6 +13,7 @@ import type { MobileAppDB, OfflinePhotoQueueEntry, SyncQueueEntry } from "./db";
 import { classifyQueuedItems } from "./sync-queue-classify";
 import { knownRevisions, SyncRequestError, syncLog } from "./sync-delta-push";
 import { applyDeltaRead, deltaReadSchema } from "./sync-delta-read";
+import { applyResponseSyncControl, getMobileSyncControl, maintenanceMessage, setMobileSyncControl } from "./sync-control";
 export { getKnownRevision, loadKnownRevisions, pushWorkRequestDelta } from "./sync-delta-push";
 import { AuditCampaignSchema, AuditFindingSchema, AuditInspectionSchema, AuditSettingsSchema, AuditTemplateSchema } from "../../../web-portal/lib/audit-assurance-types";
 import { AuditAssuranceSchema, EquipmentInspectionSheetSchema, completeEquipmentInspection, defaultKmisConfig } from "../../../web-portal/lib/equipment-inspection";
@@ -49,7 +50,9 @@ const stateSchema = z.object({
   catch (error) { context.addIssue({ code: "custom", message: error instanceof Error ? error.message : "Invalid PM blueprint family state." }); return z.NEVER; }
 });
 // V126 (Section 175): the delta-read envelope the server may answer with instead of the full state.
-const responseSchema = z.object({ revision: z.number().int().nonnegative(), state: stateSchema.nullable(), unchanged: z.boolean().optional(), delta: deltaReadSchema.optional() });
+// V127 (Section 176): every response also carries the admin sync control.
+const syncControlSchema = z.object({ mode: z.enum(["normal", "readonly", "reload"]), reloadEpoch: z.number().int().nonnegative(), message: z.string() }).optional();
+const responseSchema = z.object({ revision: z.number().int().nonnegative(), state: stateSchema.nullable(), unchanged: z.boolean().optional(), delta: deltaReadSchema.optional(), syncControl: syncControlSchema });
 // V94/V116/V117: knownRevisions + SyncRequestError live in ./sync-delta-push (file-cap split).
 const stepSchema = z.object({
   AuditId: z.string().min(1), StepId: z.string().min(1), WR_ID: z.string().min(1),
@@ -80,6 +83,8 @@ export function stable(value: unknown): string {
 // Exported for ./sync-delta-push (the delta fast path reuses this exact HTTP helper).
 // V126 (Section 175): `since` adds ?since=N to a GET so the server can answer with a delta envelope.
 export async function request(site: SiteId, person: string, method: "GET" | "POST", body?: unknown, signal?: AbortSignal, knownRevision?: number, since?: number) {
+  // V127 (Section 176): in readonly mode the server refuses POSTs with 409; fail locally with the same message, reads continue.
+  if (method === "POST" && getMobileSyncControl(site).mode === "readonly") throw new SyncRequestError(`Synchronization failed: ${maintenanceMessage(getMobileSyncControl(site))}`, 409);
   const token = import.meta.env.VITE_CAFM_SYNC_TOKEN;
   const override = localStorage.getItem("cafm_api_base_url")?.trim() || import.meta.env.VITE_API_BASE_URL?.trim();
   let endpoint = "/api/cafm-state";
@@ -136,6 +141,9 @@ export async function request(site: SiteId, person: string, method: "GET" | "POS
   if (data === null) throw new SyncRequestError(`Synchronization failed: the portal returned an empty response (HTTP ${response.status}).`, response.status);
   const parsed = responseSchema.safeParse(data);
   if (!parsed.success) throw new Error("The portal returned invalid synchronization data.");
+  // V127 (Section 176): cache the sync control carried by every ok response; the
+  // IndexedDB-touching apply (draft discard + resync) runs in synchronizePortalOnce.
+  if (parsed.data.syncControl) setMobileSyncControl(site, parsed.data.syncControl);
   return parsed.data;
 }
 
@@ -255,6 +263,8 @@ export async function synchronizePortal(
     try {
       return await synchronizePortalOnce(db, site, person, queued, photos, signal);
     } catch (error) {
+      // V127 (Section 176): a maintenance-mode 409 is deliberate, not transient - never retried.
+      if (error instanceof SyncRequestError && error.status === 409 && /maintenance mode/i.test(error.message)) throw error;
       if (!(error instanceof SyncRequestError) || ![409, 503].includes(error.status) || attempt >= 4 || signal?.aborted) throw error;
       await new Promise<void>((resolve, reject) => {
         const abort = () => { clearTimeout(timer); reject(signal?.reason ?? new Error("Synchronization aborted.")); };
@@ -289,6 +299,14 @@ async function synchronizePortalOnce(
   // V95 (Section 145) + V96: the X-CAFM-Revision fast path is used whenever nothing
   // drainable remains, so the tab stops downloading the full ~2.9 MB state per poll.
   let response = await request(site, person, "GET", undefined, signal, drainable === 0 ? knownRevisions.get(site) : undefined, drainable === 0 ? knownRevisions.get(site) : undefined);
+  // V127 (Section 176): even the unchanged envelope carries the sync control, so apply it
+  // before the fast-path returns. A new reloadEpoch discards drafts and forces the next
+  // poll to be a full GET (knownRevisions cleared).
+  if (await applyResponseSyncControl(db, site, response.syncControl)) {
+    knownRevisions.delete(site);
+    syncLog("info", "sync control reload applied; drafts discarded, full resync next poll", { reloadEpoch: response.syncControl?.reloadEpoch });
+    return { synced: 0, failed: failedEntries.size + undrainable, pending: 0, lastSyncTime: new Date().toISOString() };
+  }
   if (response.unchanged) {
     return { synced: 0, failed: failedEntries.size + undrainable, pending: drainable, lastSyncTime: new Date().toISOString() };
   }

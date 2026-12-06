@@ -15,6 +15,7 @@ import { migratePmState, uniquePmsOrdersAcrossSites } from "@/lib/pm-orders";
 import { recordBlueprintRevisions } from "@/lib/pm-revisions";
 import { duplicateRoomMessage, roomsPkeyConflictMessage } from "@/lib/room-identity";
 import { appendSyncLog, buildStateDelta, computeSyncLogEntry, readSyncLog } from "@/lib/server/sync-log";
+import { getSyncControlCached, refreshSyncControl } from "@/lib/server/sync-control";
 import { migrateWorkRequestIdsTo10Digits } from "@/lib/wr-id-migration";
 import { sanitizeStateForSite } from "@/lib/site-state-sanitize";
 import { acquireWriteLock } from "@/lib/state-write-lock";
@@ -312,7 +313,14 @@ declare global {
 const maxBytes = 32 * 1024 * 1024;
 
 function reply(request: Request, body: unknown, status = 200) {
-  return NextResponse.json(body, { status, headers: cors(request) });
+  // V127 (Section 176): EVERY response (full GET, unchanged fast path, delta
+  // read, POST save, and every error body) carries the effective syncControl so
+  // no client can miss a freeze/reload for longer than one poll cycle.
+  const control = getSyncControlCached(scope(request));
+  const payload = body && typeof body === "object" && !Array.isArray(body)
+    ? { ...(body as Record<string, unknown>), syncControl: { mode: control.mode, reloadEpoch: control.reloadEpoch, message: control.message } }
+    : body;
+  return NextResponse.json(payload, { status, headers: cors(request) });
 }
 
 function stamp(wr: Record<string, unknown>) {
@@ -405,6 +413,9 @@ export async function GET(request: Request) {
   if (!authorizeSyncRequest(request)) return reply(request, { error: "The CAFM sync API requires a valid token (CAFM_SYNC_TOKEN)." }, 401);
   try {
     const storage = await resolveBackend();
+    // V127 (Section 176): refresh the sync control so even the fast paths below
+    // carry the current freeze/reload signal.
+    await refreshSyncControl(storage, site);
     // V94 fast path: an idle client that offers its current revision gets the tiny
     // unchanged envelope without reading the multi-megabyte state blocks at all.
     if (storage.kind === "supabase") {
@@ -479,6 +490,12 @@ export async function POST(request: Request) {
     let json: unknown;
     try { json = JSON.parse(text); } catch { return reply(request, { error: "Invalid JSON." }, 400); }
     const storage = await resolveBackend();
+    // V127 (Section 176): freeze editing fleet-wide within one poll cycle; reads
+    // continue, only saves are refused with a clear reason.
+    const control = await refreshSyncControl(storage, site);
+    if (control.mode === "readonly") {
+      return reply(request, { error: `Maintenance mode: editing is paused by the administrator: ${control.message}` }, 409);
+    }
     if (storage.kind !== "supabase") {
       releaseLock = (await acquireWriteLock(storage.lockFile)) ?? undefined;
       if (!releaseLock) return reply(request, { error: "Another state write is in progress." }, 503);

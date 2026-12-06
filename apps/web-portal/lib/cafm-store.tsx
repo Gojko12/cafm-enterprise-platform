@@ -12,7 +12,8 @@ import { reconcileAssurance } from "./assurance-workflow";
 import { migratePmState } from "./pm-orders";
 import { mergeRemoteState, mergeUserEdits, stampChangedWorkRequests } from "./state-merge";
 import { migrateWorkRequestIdsTo10Digits } from "./wr-id-migration";
-import { useRoomConflictObserve } from "./room-identity-observe";
+import { SyncControlAlerts } from "@/components/common/SyncControlAlerts";
+import { STORAGE_KEY, PENDING_KEY, BASE_KEY } from "./sync-control";
 import { applyDeltaToState, deltaIsComplete, type StateDelta } from "./sync-delta-read";
 import type { GovernanceProof } from "./wr-governance-types";
 import { stateRequest, StateRequestError } from "./cafm-state-request";
@@ -39,12 +40,9 @@ export type { DemoData, ExtractedDesk, TradeRoleMapping, SiteRoleMapping } from 
 
 export { ASSIGNMENT_ROLES, TRADE_ASSIGNMENT_ROLES, SITE_ASSIGNMENT_ROLES, ROLE_LABELS, seedSiteData } from "./demo-seed";
 import { scopeData, withAccessProfileDefaults, seedData, SITE_ASSIGNMENT_ROLES, TRADE_ASSIGNMENT_ROLES } from "./demo-seed";
-const STORAGE_KEY = "cafm-demo-data-v24";
 const LEGACY_STORAGE_KEYS = ["cafm-demo-data-v23", "cafm-demo-data-v22", "cafm-demo-data-v21", "cafm-demo-data-v20", "cafm-demo-data-v19", "cafm-demo-data-v16", "cafm-demo-data-v15", "cafm-demo-data-v14", "cafm-demo-data-v13", "cafm-demo-data-v12", "cafm-demo-data-v11", "cafm-demo-data-v10", "cafm-demo-data-v9", "cafm-demo-data-v8", "cafm-demo-data-v7", "cafm-demo-data-v6", "cafm-demo-data-v5", "cafm-demo-data-v4", "cafm-demo-data-v3", "cafm-demo-data-v2", "cafm-demo-data-v1"];
-const PENDING_KEY = "cafm-demo-pending-v1";
-// v2 baselines keep only `{ revision }` metadata; v1 baselines duplicated the whole state
-// snapshot per site and pushed multi-site setups over Chrome's 5 MB localStorage quota.
-const BASE_KEY = "cafm-demo-base-v2";
+// STORAGE_KEY / PENDING_KEY / BASE_KEY live in ./sync-control (V127 Section 176)
+// so the reload flow can discard exactly the keys the store uses.
 function normalizeServerState(state: DemoData, site: SiteId): DemoData {
   const remoteData = { ...seedData(), suppressedPmOccurrences: [], auditCampaigns: [], auditFindings: [], auditInspections: [], auditTemplates: [], auditAssurance: { checkpointTemplates: [ahuTemplate], equipmentInspections: [] }, ...state,
     roleDefinitions: "roleDefinitions" in state ? state.roleDefinitions : undefined,
@@ -626,8 +624,6 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
     window.location.reload();
   };
 
-  const roomConflict = useRoomConflictObserve(data.rooms, site); // V125 Section 174 observe check
-
   const setUserData: React.Dispatch<React.SetStateAction<DemoData>> = (update) => {
     if (pendingActor.current && pendingActor.current !== actorIdRef.current) {
       setSyncError("Wait for the previous person's pending changes to sync before editing.");
@@ -668,7 +664,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
       {stuckChange && <StuckChangeAlert message={stuckChange} onDiscard={discardStuckChanges} />}
       {!!data.pmMigrationNotes?.length && <details className="bg-amber-50 p-2 text-sm text-amber-900"><summary>PM assignment migration notes ({data.pmMigrationNotes.length})</summary>{data.pmMigrationNotes.map((note) => <p key={note}>{note}</p>)}</details>}
       {syncError && <div role="alert" className="bg-red-100 p-2 text-sm text-red-900"><span>State sync: {syncError}</span> <button type="button" onClick={() => setAlertsMuted(true)} className="ml-2 underline font-semibold">Hide alerts</button></div>}
-      {roomConflict && <div role="alert" className="bg-amber-100 p-2 text-sm text-amber-900"><span>Local draft: {roomConflict} The server rejects this state - fix the room code in Locations before saving.</span> <button type="button" onClick={() => setAlertsMuted(true)} className="ml-2 underline font-semibold">Hide alerts</button></div>}
+      <SyncControlAlerts site={site} rooms={data.rooms} onHide={() => setAlertsMuted(true)} />
       {cacheWarning && <div role="alert" className="bg-amber-100 p-2 text-sm text-amber-900"><span>Browser storage is full. Edits remain in memory and will sync to the server, but may be lost if the page closes before synchronization.</span> <button type="button" onClick={() => setAlertsMuted(true)} className="ml-2 underline font-semibold">Hide alerts</button></div>}
       {legacyBackup && <div role="alert" className="bg-amber-100 p-2 text-sm text-amber-900"><span>An older pending local snapshot is held in memory only and was not automatically synchronized. It will be lost when the site changes or this page closes.</span> <button type="button" onClick={() => setAlertsMuted(true)} className="ml-2 underline font-semibold">Hide alerts</button></div>}
     </>}

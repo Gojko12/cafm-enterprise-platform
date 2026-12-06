@@ -1,8 +1,15 @@
 import type { SiteId } from "@cafm/shared-schema";
 import { apiAuthHeaders } from "./api-auth";
 import type { StateDelta } from "./sync-delta-read";
+import { applySyncControlEnvelope, getSyncControl, maintenanceMessage, parseSyncControl, setSyncControl, type SyncControlInfo } from "./sync-control";
 
 export async function stateRequest(site: SiteId, person: string, method: "GET" | "POST", body?: unknown, actorId = person, knownRevision?: number, since?: number) {
+  // V127 (Section 176): in readonly mode the server refuses POSTs with 409;
+  // fail locally with the same message before burning a request, reads continue.
+  if (method === "POST") {
+    const control = getSyncControl(site);
+    if (control.mode === "readonly") throw new StateRequestError(maintenanceMessage(control), 409);
+  }
   // V126 (Section 175): a GET may also offer `since` - the server then answers
   // with a small delta envelope instead of the full state when possible.
   const response = await fetch(`/api/cafm-state${since !== undefined ? `?since=${since}` : ""}`, {
@@ -38,7 +45,14 @@ export async function stateRequest(site: SiteId, person: string, method: "GET" |
     throw new Error("Invalid state response.");
   }
   const envelope = result as Record<string, unknown>;
-  return { revision: result.revision, state: result.state, unchanged: envelope.unchanged === true, delta: envelope.delta as StateDelta | undefined, bytes: text.length };
+  // V127 (Section 176): every ok response carries the effective sync control;
+  // a reloadEpoch the browser has not seen runs the V93 reload flow (once).
+  const syncControl = parseSyncControl(envelope.syncControl);
+  if (syncControl) {
+    setSyncControl(site, syncControl);
+    applySyncControlEnvelope(site, syncControl);
+  }
+  return { revision: result.revision, state: result.state, unchanged: envelope.unchanged === true, delta: envelope.delta as StateDelta | undefined, bytes: text.length, syncControl: syncControl as SyncControlInfo | null };
 }
 
 export class StateRequestError extends Error {
