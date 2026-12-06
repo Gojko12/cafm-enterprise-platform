@@ -11,7 +11,8 @@ import type {
 import type { IDBPDatabase } from "idb";
 import type { MobileAppDB, OfflinePhotoQueueEntry, SyncQueueEntry } from "./db";
 import { classifyQueuedItems } from "./sync-queue-classify";
-import { knownRevisions, SyncRequestError } from "./sync-delta-push";
+import { knownRevisions, SyncRequestError, syncLog } from "./sync-delta-push";
+import { applyDeltaRead, deltaReadSchema } from "./sync-delta-read";
 export { getKnownRevision, loadKnownRevisions, pushWorkRequestDelta } from "./sync-delta-push";
 import { AuditCampaignSchema, AuditFindingSchema, AuditInspectionSchema, AuditSettingsSchema, AuditTemplateSchema } from "../../../web-portal/lib/audit-assurance-types";
 import { AuditAssuranceSchema, EquipmentInspectionSheetSchema, completeEquipmentInspection, defaultKmisConfig } from "../../../web-portal/lib/equipment-inspection";
@@ -47,7 +48,8 @@ const stateSchema = z.object({
   try { return migratePmState(state); }
   catch (error) { context.addIssue({ code: "custom", message: error instanceof Error ? error.message : "Invalid PM blueprint family state." }); return z.NEVER; }
 });
-const responseSchema = z.object({ revision: z.number().int().nonnegative(), state: stateSchema.nullable(), unchanged: z.boolean().optional() });
+// V126 (Section 175): the delta-read envelope the server may answer with instead of the full state.
+const responseSchema = z.object({ revision: z.number().int().nonnegative(), state: stateSchema.nullable(), unchanged: z.boolean().optional(), delta: deltaReadSchema.optional() });
 // V94/V116/V117: knownRevisions + SyncRequestError live in ./sync-delta-push (file-cap split).
 const stepSchema = z.object({
   AuditId: z.string().min(1), StepId: z.string().min(1), WR_ID: z.string().min(1),
@@ -76,7 +78,8 @@ export function stable(value: unknown): string {
 }
 
 // Exported for ./sync-delta-push (the delta fast path reuses this exact HTTP helper).
-export async function request(site: SiteId, person: string, method: "GET" | "POST", body?: unknown, signal?: AbortSignal, knownRevision?: number) {
+// V126 (Section 175): `since` adds ?since=N to a GET so the server can answer with a delta envelope.
+export async function request(site: SiteId, person: string, method: "GET" | "POST", body?: unknown, signal?: AbortSignal, knownRevision?: number, since?: number) {
   const token = import.meta.env.VITE_CAFM_SYNC_TOKEN;
   const override = localStorage.getItem("cafm_api_base_url")?.trim() || import.meta.env.VITE_API_BASE_URL?.trim();
   let endpoint = "/api/cafm-state";
@@ -86,6 +89,7 @@ export async function request(site: SiteId, person: string, method: "GET" | "POS
     if (window.location.protocol === "https:" && base.protocol !== "https:") throw new Error("An HTTPS app requires an HTTPS API base URL.");
     endpoint = `${base.href.replace(/\/+$/, "")}/api/cafm-state`;
   }
+  if (since !== undefined) endpoint += `${endpoint.includes("?") ? "&" : "?"}since=${since}`;
   // V95 (Section 145): a hung request on a slow backend must surface as a readable
   // error, not an endless spinner - GET 60 s, POST 120 s, combined with caller signal.
   const timeoutMs = method === "POST" ? 120000 : 60000;
@@ -284,9 +288,24 @@ async function synchronizePortalOnce(
   const drainable = selected.length + selectedPhotos.length;
   // V95 (Section 145) + V96: the X-CAFM-Revision fast path is used whenever nothing
   // drainable remains, so the tab stops downloading the full ~2.9 MB state per poll.
-  let response = await request(site, person, "GET", undefined, signal, drainable === 0 ? knownRevisions.get(site) : undefined);
+  let response = await request(site, person, "GET", undefined, signal, drainable === 0 ? knownRevisions.get(site) : undefined, drainable === 0 ? knownRevisions.get(site) : undefined);
   if (response.unchanged) {
     return { synced: 0, failed: failedEntries.size + undrainable, pending: drainable, lastSyncTime: new Date().toISOString() };
+  }
+  // V126 (Section 175): idle poll detected a revision change inside the log
+  // window -> patch only the changed WR rows (+ small collections) locally.
+  // First load and out-of-window revisions keep the full-state path below.
+  if (response.delta && response.delta.complete !== false && (knownRevisions.get(site) ?? 0) < response.revision) {
+    const from = knownRevisions.get(site) ?? 0;
+    await applyDeltaRead(db, site, response.revision, response.delta);
+    knownRevisions.set(site, response.revision);
+    syncLog("info", "delta read applied", { from, to: response.revision, kinds: response.delta.changedKinds, wrs: response.delta.changedWrIds.length });
+    return { synced: 0, failed: failedEntries.size + undrainable, pending: drainable, lastSyncTime: new Date().toISOString() };
+  }
+  // An incomplete delta (a changed kind too big for the envelope) or an
+  // out-of-window since: re-GET without `since` for the full state.
+  if (!response.state && response.delta) {
+    response = await request(site, person, "GET", undefined, signal, knownRevisions.get(site));
   }
   if (!response.state) {
     try {

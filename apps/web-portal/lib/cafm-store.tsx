@@ -12,7 +12,8 @@ import { reconcileAssurance } from "./assurance-workflow";
 import { migratePmState } from "./pm-orders";
 import { mergeRemoteState, mergeUserEdits, stampChangedWorkRequests } from "./state-merge";
 import { migrateWorkRequestIdsTo10Digits } from "./wr-id-migration";
-import { duplicateRoomMessage } from "./room-identity";
+import { useRoomConflictObserve } from "./room-identity-observe";
+import { applyDeltaToState, deltaIsComplete, type StateDelta } from "./sync-delta-read";
 import type { GovernanceProof } from "./wr-governance-types";
 import { stateRequest, StateRequestError } from "./cafm-state-request";
 import { buildSyncDelta } from "./sync-delta";
@@ -419,15 +420,21 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
             dirtyWrIdsRef.current.clear();
             localStorage.removeItem(pendingKey);
           }
-          const result = stuckRef.current ? null
-            : await stateRequest(site, personRef.current, "GET", undefined, undefined, knownRevision.current ? revision.current : undefined);
+          const known = knownRevision.current ? revision.current : undefined;
+          let result = stuckRef.current ? null
+            : await stateRequest(site, personRef.current, "GET", undefined, undefined, known, known);
+          // V126 (Section 175): incomplete delta -> full GET; first load / out-of-window arrive with full state.
+          if (result?.delta && !deltaIsComplete(result.delta)) {
+            result = result.state ? { ...result, delta: undefined } : await stateRequest(site, personRef.current, "GET", undefined, undefined, known);
+          }
           if (result?.unchanged) syncLog("debug", "poll unchanged", { revision: result.revision });
-          if (result && !hasUnsavedUserEditsRef.current && result.revision !== revision.current && result.state && JSON.stringify(current.current) === serialized) {
-            if (typeof result.state !== "object" || !("workRequests" in result.state) || !Array.isArray(result.state.workRequests)) throw new Error("Invalid server state.");
-            syncLog("info", "server revision changed, applying full state", { from: revision.current, to: result.revision, liveWatch: liveWatchCount > 0 });
-            const next = normalizeServerState(result.state as DemoData, site);
+          if (result && !hasUnsavedUserEditsRef.current && result.revision !== revision.current && JSON.stringify(current.current) === serialized) {
+            const isDelta = !!result.delta && deltaIsComplete(result.delta);
+            const source = isDelta ? applyDeltaToState(current.current as unknown as Record<string, unknown>, result.delta as StateDelta) : result.state;
+            if (!source || typeof source !== "object" || !("workRequests" in source) || !Array.isArray((source as DemoData).workRequests)) throw new Error("Invalid server state.");
+            const next = normalizeServerState(source as DemoData, site);
             revision.current = result.revision;
-            syncLog("info", "server state applied", { revision: result.revision, workRequests: next.workRequests.length });
+            syncLog("info", isDelta ? "server revision changed, applying delta read" : "server state applied (full)", { from: revision.current, to: result.revision, bytes: result.bytes, workRequests: next.workRequests.length, ...(isDelta ? { kinds: (result.delta as StateDelta).changedKinds, wrs: (result.delta as StateDelta).changedWrIds.length } : {}), liveWatch: liveWatchCount > 0 });
             acknowledged.current = JSON.stringify(next);
             safeStorageSet(baseKey, JSON.stringify({ revision: revision.current }), site);
             current.current = next;
@@ -619,12 +626,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
     window.location.reload();
   };
 
-  // V125 (Section 174): poisoned-draft observe check - the server rejects
-  // duplicate room codes per site with a readable 422, so a local draft with
-  // duplicates is surfaced loudly here (both save pushes and world applies flow
-  // through `data`) instead of turning into a mystery 500 retry storm.
-  const roomConflict = duplicateRoomMessage(data.rooms, site);
-  useEffect(() => { if (roomConflict) console.error("[cafm-rooms] duplicate room code in local state:", roomConflict); }, [roomConflict]);
+  const roomConflict = useRoomConflictObserve(data.rooms, site); // V125 Section 174 observe check
 
   const setUserData: React.Dispatch<React.SetStateAction<DemoData>> = (update) => {
     if (pendingActor.current && pendingActor.current !== actorIdRef.current) {

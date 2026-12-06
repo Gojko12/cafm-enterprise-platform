@@ -823,3 +823,41 @@ message, other sites unaffected, rooms_pkey body translated to the same message
 (code extracted from the Key (site_id, room_code) detail), non-pkey errors
 untouched. Verified: npm run typecheck (web-portal) clean, check-code-health
 passed, CRLF intact (cafm-store 681 <= 685 legacy limit). Mobile unchanged V43.
+V126 (Section 175) delta read - the 1-2 second promise without buying anything.
+The V116 write-side delta had no read mirror: every watcher re-read the full
+~3 MB state when the revision changed. Now:
+1. Server change log: one row per successful save (revision -> changedKinds,
+   changedWrIds, deletedWrIds), capped at the last 200 revisions per site,
+   pruned on write, stored OUTSIDE the strict state schema next to the
+   revision. Storage: disk/temporary backends keep a sidecar
+   cafm-sync-log.json; the Supabase backend uses the new dedicated table
+   cafm_sync_log proposed in scripts/supabase-v126-sync-log.sql (house SQL
+   rules: idempotent, one transaction, RLS on/no policies, service_role-only
+   grants, rollback notes, 9a/9b/9c verification; REHEARSED offline on
+   embedded PostgreSQL 18.7, ALL 10 PASS; NOT pasted - until then the route
+   probes the table once and falls back to an in-memory per-instance log, and
+   clients fall back to the full GET, which is always safe).
+2. Route: GET /api/cafm-state?since=N returns { revision, state: null, delta }
+   (changedKinds/changedWrIds/deletedWrIds + changed WR rows + small whole
+   collections <= 64 KB, complete flag) when the client's revision is inside
+   the contiguous log window; older-than-window, first load, or incomplete
+   deltas return the full state exactly as today. The X-CAFM-Revision unchanged
+   fast path is untouched. POST appends the log entry best-effort after every
+   successful save (full and delta merges). Write path, envelope validation and
+   the strict stateSchema are unchanged.
+3. Web client: the poll/live-watch GET passes since=<known revision>; a
+   complete delta patches the local world (lib/sync-delta-read.ts:
+   applyDeltaToState merges WR rows by id, replaces small collections);
+   [cafm-sync] lines now carry bytes so delta vs full is measurable.
+4. Mobile: the idle poll (drainable === 0) passes since too and applies the
+   delta to the local stores via lib/sync-delta-read.ts (changed WR rows put,
+   deleted removed, small collections replaced; revision persisted to
+   syncMetadata); app start keeps the full GET; the V116 push path is
+   untouched. Tests: 3 new V126 delta-read cases in portal-sync.test.ts pass
+   (delta applied with zero full GETs; incomplete delta -> full GET fallback;
+   first load -> full GET); the 12 remaining failures are the pre-existing
+   WP-7 memory-db shim gap (tx.store.index), unchanged. Mobile V43 -> V44
+   (version.ts + sw.js cache prefix cafm-mobile-v44; build-cloud regenerated
+   dist + public/mobile). Verified: check-code-health passed (cafm-store kept
+   at 683 <= 685), web typecheck clean, mobile type-check shows only the
+   pre-existing TableColumns TS2307, CRLF intact.

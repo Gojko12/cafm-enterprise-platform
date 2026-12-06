@@ -2163,3 +2163,61 @@ rooms_pkey 500s in the Supabase logs.
 
 Versions: PLATFORM_VERSION V124 -> V125, mobile unchanged V43, VERSION-HISTORY
 entry, this section.
+## Section 175: delta read - the 1-2 second promise without buying anything (V126, mobile V44)
+
+The V116 write-side delta (mobile pushes one WR) never got its read mirror:
+when the revision changed, every watcher re-read the full ~3 MB state through
+the 51-part cafm_blocks view; on the free tier that read took 30-60s and often
+500'd, so checklist answers took minutes to appear on a second device.
+
+Design (locked): a tiny per-revision change log next to cafm_site_revision,
+OUTSIDE the strict state schema, so it survives and serves even while the state
+is being repaired.
+
+1. Change log: one entry per successful save { revision, changedKinds,
+   changedWrIds, deletedWrIds }, capped at the last 200 revisions per site,
+   pruned on write (lib/server/sync-log.ts: computeSyncLogEntry is a pure
+   per-kind + per-WR JSON diff). Storage choice (noted per brief section 6):
+   disk/temporary backends keep a sidecar cafm-sync-log.json; the Supabase
+   backend uses the new dedicated table public.cafm_sync_log proposed in
+   scripts/supabase-v126-sync-log.sql (idempotent, one transaction, RLS on with
+   no policies, service_role-only grants, rollback notes, 9a/9b/9c checks;
+   rehearsed offline on embedded PostgreSQL 18.7 - ALL 10 PASS; NOT pasted
+   yet). Until the paste, the route probes the table once and falls back to an
+   in-memory per-instance ring buffer; clients then fall back to the full GET.
+   Both backends always work; nothing here required SQL changes by the agent.
+2. Route: GET /api/cafm-state?since=N answers { revision, state: null, delta }
+   when the client's revision is inside the contiguous log window (entries for
+   every revision since+1..current): delta = { since, changedKinds,
+   changedWrIds, deletedWrIds, workRequests: changed rows only, collections:
+   whole small (<= 64 KB) changed non-WR collections, complete }. Otherwise
+   (first load, older than the window, unknown/too-big kinds) the full state is
+   returned exactly as today; the X-CAFM-Revision unchanged fast path is
+   untouched. POST appends one log entry per successful save (full and delta
+   merges alike), best-effort. Write path, envelope validation semantics and
+   the strict stateSchema are unchanged.
+3. Web client: poll/live-watch GETs pass since=<known revision>; a complete
+   delta patches the local world (lib/sync-delta-read.ts applyDeltaToState);
+   incomplete/missing delta -> full GET. [cafm-sync] log lines carry bytes for
+   delta vs full.
+4. Mobile: the idle poll (nothing drainable) passes since and applies the
+   delta to the local IndexedDB stores (lib/sync-delta-read.ts); app start
+   keeps the full GET; the V116 push path is untouched. Mobile V43 -> V44
+   (version.ts + sw.js cafm-mobile-v44, build-cloud regenerated).
+
+Tests: 3 new V126 cases in apps/mobile-app portal-sync.test.ts (delta applied
+with zero full GETs; incomplete delta falls back to full GET; first load uses
+full GET) - all pass; the 12 other failures in the file are the pre-existing
+WP-7 memory-db shim gap, unchanged.
+
+Verified (05-12-2026): check-code-health passed, web typecheck clean, mobile
+type-check shows only the pre-existing TableColumns TS2307, build-cloud ok,
+CRLF intact. Manual scenarios for Gregor: (1) answer a checklist step on the
+phone -> the PC live-watch shows it within 1-2s and the console shows a KB-size
+fetch (filter cafm-sync for "delta read", bytes); (2) mobile-to-mobile within
+one 15s poll; (3) an old-revision client falls back to the full GET cleanly.
+After pasting scripts/supabase-v126-sync-log.sql the log becomes durable
+across restarts (in-memory until then).
+
+Versions: PLATFORM_VERSION V125 -> V126, mobile V43 -> V44, VERSION-HISTORY
+entry, this section.

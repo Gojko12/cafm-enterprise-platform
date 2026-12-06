@@ -1,8 +1,11 @@
 import type { SiteId } from "@cafm/shared-schema";
 import { apiAuthHeaders } from "./api-auth";
+import type { StateDelta } from "./sync-delta-read";
 
-export async function stateRequest(site: SiteId, person: string, method: "GET" | "POST", body?: unknown, actorId = person, knownRevision?: number) {
-  const response = await fetch("/api/cafm-state", {
+export async function stateRequest(site: SiteId, person: string, method: "GET" | "POST", body?: unknown, actorId = person, knownRevision?: number, since?: number) {
+  // V126 (Section 175): a GET may also offer `since` - the server then answers
+  // with a small delta envelope instead of the full state when possible.
+  const response = await fetch(`/api/cafm-state${since !== undefined ? `?since=${since}` : ""}`, {
     method,
     // Stage C: a GET may offer the client's known revision; the server answers with a tiny
     // `unchanged` envelope instead of the multi-megabyte state when nothing moved.
@@ -35,7 +38,7 @@ export async function stateRequest(site: SiteId, person: string, method: "GET" |
     throw new Error("Invalid state response.");
   }
   const envelope = result as Record<string, unknown>;
-  return { revision: result.revision, state: result.state, unchanged: envelope.unchanged === true };
+  return { revision: result.revision, state: result.state, unchanged: envelope.unchanged === true, delta: envelope.delta as StateDelta | undefined, bytes: text.length };
 }
 
 export class StateRequestError extends Error {

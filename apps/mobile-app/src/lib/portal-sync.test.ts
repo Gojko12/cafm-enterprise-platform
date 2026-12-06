@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BaseWorkRequest, Building, Floor, Room, Equipment, SiteId } from "@cafm/shared-schema";
 import { clearAllData, getDB } from "./db";
 import { OfflineEngine } from "./offline-engine";
-import { getKnownRevision, pushWorkRequestDelta } from "./portal-sync";
+import { getKnownRevision, pushWorkRequestDelta, synchronizePortal } from "./portal-sync";
 import { applySyncDelta, type SyncDelta } from "../../../web-portal/lib/sync-delta";
 import { ESOC_BUILDINGS, ESOC_FLOORS, ESOC_ROOMS, ESOC_EQUIPMENT, SAMPLE_WORK_REQUESTS } from "../../../web-portal/lib/seed-data";
 
@@ -33,6 +33,8 @@ describe("portal synchronization", () => {
   let lastPost: unknown;
   let forceDelta409: boolean;
   let includeRevisionIn409: boolean;
+  let deltaRead: unknown;
+  let fullGetCount: number;
 
   beforeEach(async () => {
     await clearAllData();
@@ -46,6 +48,8 @@ describe("portal synchronization", () => {
     lastPost = undefined;
     forceDelta409 = false;
     includeRevisionIn409 = true; // the real route's 409 reply carries { revision }
+    deltaRead = null;
+    fullGetCount = 0;
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
       expect(init.headers).toMatchObject({ "X-CAFM-Person": "TECH-001" });
       if (init.method === "POST") {
@@ -68,6 +72,15 @@ describe("portal synchronization", () => {
           loseResponse = false;
           throw new Error("Connection lost after commit");
         }
+      }
+      if (init.method !== "POST") {
+        const url = String(_url);
+        // V126: a GET with ?since= answers the delta envelope when the test armed one.
+        if (url.includes("since=") && deltaRead !== null) {
+          const body = { revision, state: null, unchanged: false, delta: deltaRead };
+          return { ok: true, status: 200, json: async () => structuredClone(body), text: async () => JSON.stringify(body) };
+        }
+        fullGetCount++;
       }
       return { ok: true, status: 200, json: async () => structuredClone({ revision, state }), text: async () => JSON.stringify({ revision, state }) };
     }));
@@ -361,6 +374,50 @@ describe("portal synchronization", () => {
       expect(status).toMatchObject({ synced: 1, pending: 0 });
       expect(await db.getAllFromIndex("syncQueue", "by-status", "PENDING")).toHaveLength(0);
       expect(getKnownRevision("02-ESOC" as SiteId)).toBe(2);
+    });
+  });
+
+  describe("V126 delta read", () => {
+    // Call synchronizePortal directly (not OfflineEngine.syncNow) so the tests
+    // do not depend on the known WP-7 memory-db shim gap (tx.store.index).
+    const prime = async () => {
+      const db = await getDB();
+      await db.put("workRequests", original);
+      await pushWorkRequestDelta("SITE-01" as SiteId, "TECH-001", revision, original as unknown as Record<string, unknown>, ["seed-1"]);
+      return db;
+    };
+
+    it("applies a delta read when the poll detects a newer revision", async () => {
+      const db = await prime();
+      expect(getKnownRevision("SITE-01" as SiteId)).toBe(2);
+      const answered = { ...original, Description: "Answered on second device" };
+      revision = 3;
+      deltaRead = { since: 2, changedKinds: ["workRequests"], changedWrIds: ["WR-1"], deletedWrIds: [], workRequests: [answered], collections: {}, complete: true };
+      const status = await synchronizePortal(db, "SITE-01" as SiteId, "TECH-001", [], []);
+      expect(status).toMatchObject({ synced: 0, pending: 0 });
+      expect(getKnownRevision("SITE-01" as SiteId)).toBe(3);
+      expect((await db.get("workRequests", "WR-1"))?.Description).toBe("Answered on second device");
+      expect(fullGetCount).toBe(0); // no full-state GET happened
+    });
+
+    it("falls back to the full GET when the delta is incomplete", async () => {
+      const db = await prime();
+      revision = 3;
+      state.workRequests = [{ ...original, Description: "Full-state change" }];
+      deltaRead = { since: 2, changedKinds: ["workRequests", "equipment"], changedWrIds: ["WR-1"], deletedWrIds: [], workRequests: [], collections: {}, complete: false };
+      const status = await synchronizePortal(db, "SITE-01" as SiteId, "TECH-001", [], []);
+      expect(status).toMatchObject({ pending: 0 });
+      expect(getKnownRevision("SITE-01" as SiteId)).toBe(3);
+      expect((await db.get("workRequests", "WR-1"))?.Description).toBe("Full-state change");
+      expect(fullGetCount).toBe(1);
+    });
+
+    it("keeps the full GET on first load (no stored revision -> no since param)", async () => {
+      const db = await getDB();
+      await db.put("workRequests", original);
+      await synchronizePortal(db, "SITE-01" as SiteId, "TECH-001", [], []);
+      expect(fullGetCount).toBe(1);
+      expect((await db.get("workRequests", "WR-1"))?.Description).toBe("Inspect");
     });
   });
 });

@@ -14,6 +14,7 @@ import { SiteStakeholderTeamSchema, SiteSlaConfigSchema, CifmPersonSchema, Onboa
 import { migratePmState, uniquePmsOrdersAcrossSites } from "@/lib/pm-orders";
 import { recordBlueprintRevisions } from "@/lib/pm-revisions";
 import { duplicateRoomMessage, roomsPkeyConflictMessage } from "@/lib/room-identity";
+import { appendSyncLog, buildStateDelta, computeSyncLogEntry, readSyncLog } from "@/lib/server/sync-log";
 import { migrateWorkRequestIdsTo10Digits } from "@/lib/wr-id-migration";
 import { sanitizeStateForSite } from "@/lib/site-state-sanitize";
 import { acquireWriteLock } from "@/lib/state-write-lock";
@@ -433,6 +434,25 @@ export async function GET(request: Request) {
       response.headers.set("X-CAFM-Unchanged", "1");
       return response;
     }
+    // V126 (Section 175): delta read. A client whose revision is inside the
+    // change-log window gets a small envelope (changed kinds + changed WR rows)
+    // instead of the multi-megabyte full state. Older-than-window / first load /
+    // incomplete deltas fall through to the full state exactly as today.
+    const sinceParam = new URL(request.url).searchParams.get("since");
+    const since = sinceParam !== null && /^\d+$/.test(sinceParam) ? Number(sinceParam) : null;
+    if (since !== null && current && since > 0 && since < current.revision) {
+      const logEntries = await readSyncLog(storage, site);
+      if (logEntries && logEntries.length) {
+        const delta = buildStateDelta(current.state as Record<string, unknown>, since, logEntries);
+        if (delta && delta.complete) {
+          const response = reply(request, { revision: current.revision, state: null, unchanged: false, delta });
+          response.headers.set("X-CAFM-Storage", storage.kind);
+          response.headers.set("X-CAFM-Delta", "1");
+          response.headers.set("X-CAFM-Delta-Bytes", String(Buffer.byteLength(JSON.stringify(delta))));
+          return response;
+        }
+      }
+    }
     const highWatermark = Math.max(0, ...Object.values(database.sites).flatMap((entry) => [entry.state.pmsOrderHighWatermark ?? 0, ...entry.state.schedules.map((order) => Number(order.ScheduleId))]));
     const blueprintHighWatermark = Math.max(0, ...Object.values(database.sites).flatMap((entry) => [entry.state.blueprintHighWatermark ?? 0, ...entry.state.blueprints.map((bp) => Number(/^CB-(\d{4})-/.exec(bp.ChecklistCode)?.[1] ?? 0))]));
     const response = reply(request, current ? { ...current, state: { ...current.state, pmsOrderHighWatermark: highWatermark, blueprintHighWatermark } } : { revision: 0, state: null });
@@ -541,6 +561,10 @@ export async function POST(request: Request) {
       }
     }
     database.sites[site] = next;
+    // V126 (Section 175): append the per-revision change entry to the sync log
+    // (best-effort; a log failure never fails the save).
+    appendSyncLog(storage, site, computeSyncLogEntry(current?.state as Record<string, unknown> | undefined, next.state as Record<string, unknown>, next.revision))
+      .catch((error) => log.warn("Could not append sync change log", { site, revision: next.revision, error: error instanceof Error ? error.message : String(error) }, request));
     if (storage.kind === "supabase") {
       // Atomic per-site save inside Postgres (cafm_save_state): revision check,
       // block replacement and revision bump happen in one transaction.
