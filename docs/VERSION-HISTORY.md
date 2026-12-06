@@ -916,3 +916,61 @@ with the maintenance banner within one poll cycle (1-15s), reads continue;
 (2) Force reload -> every open tab/device discards drafts and resyncs once,
 with the resync banner/toast; (3) a poisoned tab is healed by Force reload;
 (4) the audit trail records every change with actor and timestamp.
+
+V128 (Section 177) Snowdon Towers showcase moves to its own demo site 03-DEMO.
+Building S01-BL-2 (Autodesk Snowdon Towers HVAC showcase) left production
+02-ESOC because its short room codes (308, 309 confirmed; the other seed codes
+had been remapped to 10-digit ones by an earlier migration) collide with the
+02-S_V1 BIM room codes under the per-site (site_id, room_code) law, and 37-ish
+demo entities polluted production lists. The demo now lives fully intact in
+the new closed-enum site 03-DEMO:
+1. shared-schema: "03-DEMO" added to PLATFORM_SITE_IDS (SITE_LABELS
+   "03-DEMO - Demo & Training", SITE_CITIES virtual), LEGACY maps untouched;
+   dist rebuilt (npm run build). Site selectors, ALL_SITES and
+   seedAccessProfiles pick it up automatically; mobile needed NO change
+   (site lists are PLATFORM_SITE_IDS-driven, seeding goes through
+   seedSiteData), so mobile stays V45.
+2. snowdon-seed.ts: withSnowdonShowcase now seeds ONLY into 03-DEMO
+   (requestedSite-aware guard) and never into 02-ESOC; idempotence and the
+   sb-building-seed code coordination are intact. New SNOWDON_SEED_SIGNATURE
+   export (stable keys: room code OR name+level, asset IfcGlobalIds, WR ids,
+   freeze id) plus removeSnowdonShowcase(data, site); the old
+   stripSnowdonSeedFromSource is now the 02-ESOC-only defensive strip wired
+   into the scopeData chain - it drops EXACTLY the seed signature from a saved
+   02-ESOC state (resurrection trap closed: the seed can never re-create
+   Snowdon in 02-ESOC) and never touches legacy content.
+3. scripts/move-snowdon-to-demo-site.cjs (one-off, DRY-RUN default, --apply
+   saves both sites through the state API with preflight backups of BOTH
+   states into cafm-state-backups; offline rehearsal via --state-file/--out-dir;
+   idempotent): moves every remaining S01-BL-2 entity (legacy rooms, assets,
+   WRs, freezes, schedules, desks, missionEvents, cifmPeople, onboarding,
+   audit campaigns/findings/inspections) into 03-DEMO with site fields
+   retargeted and remapped seed room codes re-pointed; COPIES the PM blueprints
+   referenced by moved schedules (+ active Mechanical ones) so validation and
+   the seed's PM orders work; bootstraps 03-DEMO via seedData+scopeData, merges,
+   then re-runs scopeData so the showcase re-seeds with collision-free
+   equipment codes. The seed signature itself is stripped from 02-ESOC and
+   regenerated in 03-DEMO. BIM model needs no change: resolveModelFile falls
+   back to bundled public/bim/S01-BL-2.ifc.gz by building id for any site.
+4. Step 0 scan (read-only, on the freshest local copy of live 02-ESOC,
+   revision 115): S01-BL-2 = 1 building, 14 floors, 18 rooms (12 seed + 6
+   legacy S01-B2-*), 62 equipment (10 BIM-linked + 52 legacy), 6 WRs,
+   2 freezes, 16 PM orders, 10 bimElementLinks, plus mission/cifm/onboarding/
+   audit references; 02-S_V1.ifc.gz has 275 IfcSpace codes; intersection with
+   live S01-BL-2 codes = {308, 309} - the definitive blocked-rooms list for the
+   later import mission. Post-move counts: 02-ESOC rooms 394 -> 376,
+   equipment 536 -> 474, WRs 784 -> 778, zero S01-BL-2 references remain.
+5. Offline rehearsal against a copy of the live state (script --apply
+   --state-file): ALL 22 CHECKS PASS - strip removes exactly the seed
+   signature and nothing else; 03-DEMO regenerates building + 12 IFC-bound
+   rooms + 10 BIM-linked assets + 10 links + 5 demo WRs + seed freeze + 10 PM
+   orders while the 6 legacy rooms / 52 legacy assets / 6 WRs / legacy freeze
+   / 6 PM orders move with all references intact; post-move 02-ESOC has zero
+   S01-BL-2 references; two scope passes re-create nothing in 02-ESOC and
+   keep the showcase in 03-DEMO; bundled IFC resolves for 03-DEMO; room-code
+   uniqueness, users rule, governance, sanitize and the full scopeData chain
+   pass on both states; second run is a no-op.
+Verified: check-code-health passed, shared-schema build + web typecheck
+clean, mobile type-check shows only the pre-existing TableColumns TS2307
+(mobile untouched, V45), build-cloud ok, CRLF intact. No Supabase SQL was
+needed (new site id is handled on demand by the state pipeline).

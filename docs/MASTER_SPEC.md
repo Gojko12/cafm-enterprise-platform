@@ -2298,3 +2298,97 @@ durable across restarts (in-memory per instance until then).
 
 Versions: PLATFORM_VERSION V126 -> V127, mobile V44 -> V45, VERSION-HISTORY
 entry, this section.
+
+## Section 177: Snowdon Towers showcase moves to its own demo site 03-DEMO (V128, mobile V45 unchanged)
+
+The Autodesk Snowdon Towers HVAC showcase (building S01-BL-2) lived in
+production 02-ESOC. Its short room codes collide with the 02-S_V1 BIM room
+codes under the per-site (site_id, room_code) uniqueness law (308 confirmed
+blocked live with the V125 422 banner), and the demo entities polluted
+production lists, pickers and analytics. V128 moves the whole building into
+the new dedicated demo site 03-DEMO; renaming codes in place was rejected
+because renames break the IfcSpace code binding inside the IFC model.
+
+Design (locked 06-12-2026):
+1. shared-schema: "03-DEMO" is a new member of the closed PLATFORM_SITE_IDS
+   enum (SITE_LABELS "03-DEMO - Demo & Training", SITE_CITIES virtual entry;
+   LEGACY maps untouched). dist rebuilt. Site selectors, ALL_SITES and
+   seedAccessProfiles pick it up automatically; the mobile app needed no
+   change (its site lists are PLATFORM_SITE_IDS-driven and seeding goes
+   through seedSiteData), so the mobile version stays V45.
+2. apps/web-portal/lib/snowdon-seed.ts: withSnowdonShowcase(data,
+   requestedSite?) now seeds ONLY into 03-DEMO and NEVER into 02-ESOC;
+   idempotent per entity and coordinated with sb-building-seed on equipment
+   codes as before. New exports: SNOWDON_SEED_SIGNATURE (stable signature
+   keys - room code OR name+level because an earlier migration remapped the
+   short codes to 10-digit ones, asset IfcGlobalIds, WR ids, freeze id) and
+   removeSnowdonShowcase(data, site). stripSnowdonSeedFromSource is the
+   defensive strip wired into the scopeData chain: on every 02-ESOC scope pass
+   it drops EXACTLY the seed signature (12 rooms, 11 floors, 10 assets by
+   GlobalId, 5 WR ids, the freeze, their PM orders and bimElementLinks) and
+   nothing else - the resurrection trap is closed because the seed guard now
+   targets 03-DEMO.
+3. scripts/move-snowdon-to-demo-site.cjs: one-off ops script (plain CJS, <=600
+   lines, DRY-RUN by default, --apply saves both sites through the normal
+   state pipeline with preflight timestamped backups of BOTH states into
+   C:\Projects\cafm-state-backups; offline rehearsal via --state-file /
+   --demo-file / --out-dir; idempotent - a second run is a no-op). It moves
+   every remaining S01-BL-2 entity from 02-ESOC into 03-DEMO (rooms, floors,
+   building, equipment, desks, WRs, freezes, PM schedules, missionEvents,
+   cifmPeople, onboarding requests, audit campaigns/findings/inspections and
+   any other collection referencing the building), retargets site fields,
+   re-points remapped seed room codes to the clean IFC-bound codes, COPIES the
+   PM blueprints referenced by moved schedules plus the active Mechanical ones
+   (validation needs the blueprint present; 02-ESOC keeps its own), and
+   bootstraps 03-DEMO (seedData + scopeData), merges, then re-runs scopeData
+   so the showcase re-seeds with collision-free equipment codes and full PM
+   orders. The exact seed signature is stripped from 02-ESOC and regenerated
+   in 03-DEMO. The seed modules are bundled at runtime with esbuild into
+   os.tmpdir() - nothing is written into the repo.
+4. BIM viewer: resolveModelFile falls back to the bundled
+   public/bim/S01-BL-2.ifc.gz by building id for ANY site, so the 3D model
+   resolves under 03-DEMO unchanged - no file rename needed.
+5. No Supabase SQL was required: a new site id is handled on demand by the
+   state pipeline (cafm_blocks rows + cafm_site_revision are created on first
+   save).
+
+Step 0 scan (read-only, freshest local copy of live 02-ESOC, revision 115):
+S01-BL-2 = 1 building, 14 floors (11 seed + 3 legacy), 18 rooms (12 seed, 9
+of them remapped to 10-digit codes, + 6 legacy S01-B2-*), 62 equipment (10
+BIM-linked seed assets codes 0000000049-58 + 52 legacy), 6 WRs, 2 freezes,
+16 PM orders, 10 bimElementLinks, plus 1 missionEvent, 3 cifmPeople, 1
+onboarding request, 3 audit campaigns, 5 findings, 18 inspections referencing
+the building. 02-S_V1.ifc.gz carries 275 IfcSpace codes; the intersection
+with the live S01-BL-2 codes is exactly {308, 309} - the definitive
+blocked-rooms list for the later BIM import mission (V128 imports nothing).
+Expected post-move counts from that scan: 02-ESOC rooms 394 -> 376, floors
+35 -> 21, equipment 536 -> 474, WRs 784 -> 778; 03-DEMO gains the building,
+all of the above, and the regenerated showcase.
+
+Offline rehearsal against a copy of the live state (script --apply
+--state-file ... --out-dir ...): ALL 22 CHECKS PASS - (1) the strip removes
+exactly the seed signature and nothing else; (2) 03-DEMO regenerates the
+building + 12 IFC-bound rooms + 10 BIM-linked assets on real IfcGlobalIds +
+10 links + 5 demo WRs 2026990001-2026990005 + the seed freeze + 10 PM orders,
+while the 6 legacy rooms / 52 legacy assets / 6 legacy WRs / legacy freeze /
+6 legacy PM orders move with all references intact; (3) post-move 02-ESOC
+contains ZERO S01-BL-2 references; (4) two scope passes afterwards do not
+re-create anything in 02-ESOC and keep the showcase intact in 03-DEMO
+(resurrect guard); (5) the bundled S01-BL-2.ifc.gz resolves for 03-DEMO;
+(6) room-code uniqueness, the users AssignedSiteIds rule, governance
+(locked overrides), sanitizeStateForSite and the full scopeData chain pass on
+both resulting states; (7) a second script run is a no-op.
+
+Verified (06-12-2026): check-code-health passed, shared-schema build + web
+typecheck clean, mobile type-check shows only the pre-existing TableColumns
+TS2307 (mobile untouched), build-cloud ok, CRLF intact.
+
+Live sequence for Gregor: backup-state BEFORE deploy; deploy V128; run
+node scripts\move-snowdon-to-demo-site.cjs (dry-run, review the printed
+inventory), then --apply; verify 02-ESOC Room Registry has no S01-BL-2, the
+site selector shows 03-DEMO with the demo building, BIM model, asset colors,
+WRs 2026990001-2026990005 and the freeze, 02-ESOC badge counts drop, sync
+still works.
+
+Versions: PLATFORM_VERSION V127 -> V128, mobile stays V45, VERSION-HISTORY
+entry, this section.

@@ -29,7 +29,10 @@ export const GPSCoordinatesSchema = z.object({
   elevationMeters: z.number().optional(),
 });
 
-export const PLATFORM_SITE_IDS = ["01-ESTEC", "02-ESOC", "03-HQ", "04-ESRIN", "05-ESAC"] as const;
+// V128 (Section 177): "03-DEMO" is the dedicated demo & training site (the Snowdon
+// Towers showcase lives there). It is a closed-enum member like the ESA sites, so
+// site selectors, ALL_SITES and seedAccessProfiles pick it up automatically.
+export const PLATFORM_SITE_IDS = ["01-ESTEC", "02-ESOC", "03-HQ", "04-ESRIN", "05-ESAC", "03-DEMO"] as const;
 // Internal seed keys and pre-migration persisted IDs; always rewritten to platform IDs by migrateLegacySiteIds.
 export const LEGACY_SITE_IDS = ["SITE-01", "SITE-02", "SITE-03", "SITE-04", "SITE-05"] as const;
 export const SiteIdSchema = z.enum([...PLATFORM_SITE_IDS, ...LEGACY_SITE_IDS]);
@@ -41,10 +44,12 @@ export const LEGACY_SITE_MAP: Record<string, SiteId> = {
 export const LEGACY_SITE_ALIAS: Record<string, string> = Object.fromEntries(Object.entries(LEGACY_SITE_MAP).map(([legacy, id]) => [id, legacy]));
 export const SITE_LABELS: Record<SiteId, string> = {
   "01-ESTEC": "01-ESTEC · Noordwijk", "02-ESOC": "02-ESOC · Darmstadt", "03-HQ": "03-HQ · Paris", "04-ESRIN": "04-ESRIN · Frascati", "05-ESAC": "05-ESAC · Madrid",
+  "03-DEMO": "03-DEMO - Demo & Training",
   "SITE-01": "02-ESOC · Darmstadt", "SITE-02": "01-ESTEC · Noordwijk", "SITE-03": "04-ESRIN · Frascati", "SITE-04": "03-HQ · Paris", "SITE-05": "05-ESAC · Madrid",
 };
 export const SITE_CITIES: Record<string, string> = {
   "01-ESTEC": "Noordwijk, Netherlands", "02-ESOC": "Darmstadt, Germany", "03-HQ": "Paris, France", "04-ESRIN": "Frascati, Italy", "05-ESAC": "Madrid, Spain",
+  "03-DEMO": "Virtual (demo & training)",
 };
 
 export function normalizeSiteId(value: string | null | undefined): SiteId | undefined {

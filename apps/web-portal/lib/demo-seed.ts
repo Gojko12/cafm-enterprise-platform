@@ -10,7 +10,7 @@ import { resolveAbsencePerson } from "./absence-identity";
 import { DEFAULT_QA_FAILURE_REASONS } from "./qa-settings";
 import { seedAccessProfiles, defaultRoleDefinitions, migrateRoles } from "./access-profiles";
 import { seedAssurance, seedAuditTemplates } from "./audit-assurance-seed";
-import { withSnowdonShowcase } from "./snowdon-seed";
+import { stripSnowdonSeedFromSource, withSnowdonShowcase } from "./snowdon-seed";
 import { withSBuildingShowcase } from "./sb-building-seed";
 import { withMissionShowcase } from "./mission-seed";
 import { ensureAnalyticsHistorySeeded } from "./analytics-history-seed";
@@ -41,7 +41,11 @@ export function scopeData(data: DemoData, requestedSite: SiteId): DemoData {
   data = migrateFeatureMatrix(data);
   // The Snowdon Towers showcase + 2026 analytics history migrations are idempotent and
   // run on every scope pass, so existing saved states are enriched without a reset.
-  data = withManufacturerSeed(withOnboardingSeed(withCifmDirectory(withPeopleDirectory(withCoordinationShowcase(ensureAnalyticsHistorySeeded(withMissionShowcase(withSBuildingShowcase(withSnowdonShowcase(withEquipmentRegistryMigration(withPmChecklistEnrichment(migratePmState(migrateLegacySiteIds(migrateWorkRequestIdsTo10Digits(data))))))))))))));
+  data = withEquipmentRegistryMigration(withPmChecklistEnrichment(migratePmState(migrateLegacySiteIds(migrateWorkRequestIdsTo10Digits(data)))));
+  // V128 (Section 177): the showcase now seeds only into 03-DEMO; the strip removes the
+  // exact seed signature if it is still present in a saved 02-ESOC state (resurrection trap).
+  data = stripSnowdonSeedFromSource(withSnowdonShowcase(data, site), site);
+  data = withManufacturerSeed(withOnboardingSeed(withCifmDirectory(withPeopleDirectory(withCoordinationShowcase(ensureAnalyticsHistorySeeded(withMissionShowcase(withSBuildingShowcase(data))))))));
   const scoped: DemoData = {
     ...data,
     onboardingRequests: (data.onboardingRequests ?? []).filter((item) => item.stationedSiteId === site),
