@@ -11,7 +11,7 @@ import {
 } from "@cafm/shared-schema";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
 import { useApp } from "@/lib/hooks/useApp";
-import { useActiveUserPermissions, useCafmStore } from "@/lib/cafm-store";
+import { setLiveWatch, useActiveUserPermissions, useCafmStore } from "@/lib/cafm-store";
 import { completeChecklistInstances } from "@/lib/checklist-completion";
 import { ChecklistExecutor } from "@/components/modules/ChecklistExecutor";
 import { WorkRequestLabor } from "@/components/modules/WorkRequestLabor";
@@ -89,6 +89,9 @@ export function PMWorkRequestPopup({
   const { permissions, profile } = useActiveUserPermissions();
   const { activeSiteId, activePerson } = useSiteContext();
   const { currentRole } = useApp();
+  // V129 (Section 178): an open WR Details Popup means live-watch 1s polls on every
+  // tab (especially Checklist), so a technician's mobile answer shows up in ~1-2s.
+  useEffect(() => { setLiveWatch(true); return () => setLiveWatch(false); }, []);
   const terminalReadOnly = isWrTerminal(workRequest);
   const statusReadOnly = workRequest.Percentage === 27 || workRequest.Percentage === 100;
   const governanceActor = workRequest.SiteId === activeSiteId ? resolveGovernanceActor(data, activeSiteId, activePerson) : null;

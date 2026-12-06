@@ -3,6 +3,7 @@ import { formatDateTimeDDMMYYYY, normalizeSiteId, PLATFORM_SITE_IDS, SITE_LABELS
 import type { SiteId, UserAccessProfile } from "@cafm/shared-schema";
 import type { SyncStatus } from "../lib/offline-engine";
 import { notify } from "../lib/toast";
+import { getSyncEvents, subscribeSyncEvents } from "../lib/sync-events";
 
 export type DrawerTarget = "home" | "scanner" | "timers" | "audit-assurance" | "settings";
 
@@ -50,6 +51,9 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
   const [syncing, setSyncing] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [lastSync, setLastSync] = useState<Date>();
+  // V129 (Section 178): live in-app sync event ring buffer.
+  const [syncEvents, setSyncEvents] = useState(getSyncEvents());
+  useEffect(() => subscribeSyncEvents(() => setSyncEvents(getSyncEvents())), []);
   useEffect(() => {
     const synced = () => setLastSync(new Date());
     window.addEventListener("cafm-sync-success", synced);
@@ -127,6 +131,19 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
             Simulate Offline
             <input type="checkbox" checked={isSimulatedOffline} onChange={(event) => onToggleOffline(event.target.checked)} className="h-4 w-4" />
           </label>
+          {/* V129 (Section 178): in-app sync event log - last ~20 events, no DevTools needed. */}
+          <details className="rounded border border-slate-200 bg-slate-50 p-2">
+            <summary className="cursor-pointer text-xs font-semibold text-slate-700">Sync log (last {syncEvents.length})</summary>
+            <ul className="mt-1 max-h-48 space-y-1 overflow-y-auto text-[11px] text-slate-600">
+              {syncEvents.map((event, index) => (
+                <li key={`${event.time}-${index}`} className={event.level === "warn" ? "text-amber-800" : ""}>
+                  <span className="text-slate-400">{event.time.slice(11, 19)}</span> {event.message}
+                  {event.data !== undefined && <span className="text-slate-400"> {JSON.stringify(event.data)}</span>}
+                </li>
+              ))}
+              {syncEvents.length === 0 && <li className="text-slate-400">No sync events yet.</li>}
+            </ul>
+          </details>
         </div>
         <nav className="flex-1 p-2">
           {items.map(([view, label]) => (

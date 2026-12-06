@@ -39,6 +39,19 @@ export function MobileChecklist({ wr, steps, save, exit, followUp, complete, tod
     setIndex(Math.max(0, Math.min(startStep, Math.max(0, steps.length - 1))));
   }, [wrId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setIndex((i) => Math.max(0, Math.min(i, Math.max(0, steps.length - 1)))); }, [steps.length]);
+  // V129 (Section 178, D.4): adopt remote ChecklistResults when they change under us
+  // (e.g. another device corrected an answer) - otherwise `values` keeps the stale
+  // local copy and the displayed answer value never updates. Local edits update
+  // baseline on save, so our own saved state is never clobbered.
+  useEffect(() => {
+    const incoming = wr.ChecklistResults ?? [];
+    if (JSON.stringify(incoming) !== JSON.stringify(baseline.current)) {
+      latest.current = incoming;
+      baseline.current = incoming;
+      saved.current = JSON.stringify(incoming);
+      setValues(incoming);
+    }
+  }, [wr.ChecklistResults]); // eslint-disable-line react-hooks/exhaustive-deps
   const goTo = (i: number) => {
     setIndex(Math.max(0, Math.min(i, Math.max(0, steps.length - 1))));
     setAll(false);

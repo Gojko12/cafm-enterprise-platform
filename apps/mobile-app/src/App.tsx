@@ -124,7 +124,7 @@ export default function App() {
   const checklistNavigation = useRef<((destination: () => void) => void) | null>(null);
   const hubNavigation = useRef<(() => boolean) | null>(null);
   const savingWR = useRef(false);
-  const checklistSyncTimer = useRef<number | null>(null);
+  // V129 (Section 178): checklist answers now sync immediately (no debounce timer ref needed).
   const activeSelection = useRef({ activeSiteId, currentTechnicianId });
   activeSelection.current = { activeSiteId, currentTechnicianId };
 
@@ -320,7 +320,7 @@ export default function App() {
     void refreshData().catch((error) => console.error("Could not load offline data:", error));
     if (isSimulatedOffline) return;
     const sync = () => {
-      if (checklistSyncTimer.current !== null || savingWR.current) return;
+      if (savingWR.current) return;
       void engine.syncNow().then((status) => { lastBackgroundError.current = ""; syncFailures.current = 0; window.dispatchEvent(new Event("cafm-sync-success")); if (status.synced || resumedSync.current) { setSyncNotice(`Synchronization complete. ${status.synced} changes sent; ${status.pending} remain queued.`); resumedSync.current = false; } return refreshData(); }).catch((error: unknown) => { const message = error instanceof Error ? error.message : "Background sync failed."; if (message.includes("already in progress") || message.includes("aborted")) return; syncFailures.current += 1; console.error("Background sync failed:", error); if (lastBackgroundError.current !== message) { lastBackgroundError.current = message; notify(message); } });
     };
     sync();
@@ -511,17 +511,17 @@ export default function App() {
     setMyWRs((items) => items.map((item) => item.WR_ID === updated.WR_ID ? updated : item));
     setUnassignedWRs((items) => items.map((item) => item.WR_ID === updated.WR_ID ? updated : item));
     if (answersChanged) {
-      if (checklistSyncTimer.current !== null) window.clearTimeout(checklistSyncTimer.current);
-      checklistSyncTimer.current = window.setTimeout(() => {
-        checklistSyncTimer.current = null;
-        void engine.syncAfterChanges(updated.WR_ID).then(async (status) => {
-          if (status.failed) notify(`${status.failed} synchronization item(s) need attention.`);
-          await refreshData();
-        }).catch((error: unknown) => {
-          console.error("Checklist progress sync failed:", error);
-          notify(`Checklist progress is saved on this device but has not synchronized: ${error instanceof Error ? error.message : "Retry Sync Now."}`);
-        });
-      }, 700);
+      // V129 (Section 178): fire the upload IMMEDIATELY - a setTimeout debounce is
+      // throttled to ~1 min in a backgrounded/locked phone tab. The engine's own
+      // syncInProgress / pendingResync guards keep concurrent pushes safe; failures
+      // stay queued exactly as before.
+      void engine.syncAfterChanges(updated.WR_ID).then(async (status) => {
+        if (status.failed) notify(`${status.failed} synchronization item(s) need attention.`);
+        await refreshData();
+      }).catch((error: unknown) => {
+        console.error("Checklist progress sync failed:", error);
+        notify(`Checklist progress is saved on this device but has not synchronized: ${error instanceof Error ? error.message : "Retry Sync Now."}`);
+      });
     }
     } finally { savingWR.current = false; }
   };

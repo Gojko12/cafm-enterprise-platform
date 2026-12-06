@@ -13,8 +13,16 @@ export interface RoomIdentityLike {
   RoomCode?: unknown;
 }
 
-export function roomCodeConflictMessage(code: string, first: { bl_id?: unknown; LevelName?: unknown }, second: { bl_id?: unknown; LevelName?: unknown }): string {
-  return `Room code ${code} is used both in ${String(first.bl_id)} / ${String(first.LevelName)} and in ${String(second.bl_id)} / ${String(second.LevelName)}; room codes must be unique across the whole site.`;
+export function roomCodeConflictMessage(code: string, first: { bl_id?: unknown; LevelName?: unknown; Name?: unknown }, second: { bl_id?: unknown; LevelName?: unknown; Name?: unknown }): string {
+  // V129 (Section 178): when both rooms sit on the same floor, do not repeat the
+  // same location twice - say the code is already used by another room on this floor.
+  const firstLocation = `${String(first.bl_id)} / ${String(first.LevelName)}`;
+  const secondLocation = `${String(second.bl_id)} / ${String(second.LevelName)}`;
+  if (firstLocation === secondLocation) {
+    const otherName = second.Name !== undefined && String(second.Name) ? ` ("${String(second.Name)}")` : "";
+    return `Room code ${code} is already used by another room on ${firstLocation}${otherName}; room codes must be unique across the whole site.`;
+  }
+  return `Room code ${code} is used both in ${firstLocation} and in ${secondLocation}; room codes must be unique across the whole site.`;
 }
 
 /**

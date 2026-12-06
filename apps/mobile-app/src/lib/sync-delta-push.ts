@@ -4,6 +4,7 @@ import type { MobileAppDB } from "./db";
 // request() is used at call time only; portal-sync.ts re-exports this module's helpers,
 // so the cycle is runtime-deferred and safe.
 import { request } from "./portal-sync";
+import { pushSyncEvent } from "./sync-events";
 
 export class SyncRequestError extends Error {
   constructor(message: string, readonly status: number, readonly details?: unknown) { super(message); }
@@ -17,6 +18,8 @@ export function syncLog(level: "info" | "debug" | "warn", message: string, data?
   if (level === "warn") console.warn(`[cafm-sync ${stamp}]`, message, ...args);
   else if (level === "info") console.info(`[cafm-sync ${stamp}]`, message, ...args);
   else console.debug(`[cafm-sync ${stamp}]`, message, ...args);
+  // V129 (Section 178): mirror into the in-app ring buffer shown on the sync screen.
+  pushSyncEvent(level, message, data);
 }
 
 // V94: the revision the app last saw per site, offered to the portal so an unchanged

@@ -2392,3 +2392,64 @@ still works.
 
 Versions: PLATFORM_VERSION V127 -> V128, mobile stays V45, VERSION-HISTORY
 entry, this section.
+
+## Section 178: sync reliability - sync log insert fix, live-watch coverage, immediate mobile push, delta apply value fix (V129, mobile V46)
+
+Live evidence 06-12 (V127): delta reads worked (8-22 KB envelopes, revisions
+158-162), but `cafm_sync_log` held only 3 rows with max revision 158 - the route
+was serving deltas from the in-memory fallback while table INSERTs silently
+failed. First-answer latency was ~10 s because the WR Details Popup never
+engaged the V116 1-second live-watch. A phone checklist correction (Yes -> No)
+showed on the laptop PWA as "Corrected by ..." but kept the old value. The delta
+log line printed from == to, and a same-floor room rename repeated the same
+location twice.
+
+Step 0 root cause (code trace + offline repro on embedded PG, exact V126 schema;
+/tmp/v97-rehearsal/step0-v129.cjs): route.ts fired appendSyncLog fire-and-forget
+and sync-log.ts caught every error and latched `supabaseLogAvailable = "no"` on
+ANY failure, so one transient blip (the 11:54 concurrent-save 500 window)
+permanently switched the instance to the in-memory log - the table froze at 158
+while 159-162 were served from memory. Two more silent paths: supabaseRequest
+maps 409 -> null and the upsert never checked the result; the log write had no
+retry unlike the save path (supabaseRequestWithRetry).
+
+Fixes (locked):
+1. lib/server/sync-log.ts: the Supabase table is the PRIMARY, VERIFIED path.
+   appendSupabaseLog retries gateway blips, treats a null (409) upsert as a
+   failure, and re-selects the row to verify it exists. Only definitive errors
+   (table missing / permission denied) latch the probe off; transient errors log
+   at error level and set a degraded flag while the in-memory ring buffer serves -
+   and the NEXT write retries the table (no permanent silent fallback). Every
+   /api/cafm-state response carries syncLogMode ("supabase" | "memory") in the body
+   plus the X-CAFM-SyncLog header as the visible degraded-mode marker.
+   Embedded-PG rehearsal of the exact Step 0 scenario: ALL 8 PASS.
+2. PMWorkRequestPopup registers setLiveWatch on mount (all tabs, incl. Checklist):
+   an open WR view means 1 s polls and liveWatch: true in the delta log line.
+   Rehearsal: ALL 5 PASS (idle ~2500 ms, live ~1000 ms, refcounted, ON/OFF lines).
+3. Mobile: checklist answers / WR edits fire engine.syncAfterChanges IMMEDIATELY -
+   the 700 ms setTimeout debounce (throttled to ~1 min in a locked phone tab) is
+   removed. Queue + conflict handling unchanged; no continuous background polling.
+4. D.4 fix: the delta apply was already correct at the sync layer (whole-WR put;
+   new shipped regression test in portal-sync.test.ts asserts value + previousValue
+   + lastCorrectedBy update on the second client). The bug was in MobileChecklist:
+   wr.ChecklistResults was copied into useState once, so remote corrections updated
+   the "Corrected by" line (read from the live prop) but not the displayed value.
+   The component now adopts remote ChecklistResults when they differ from the local
+   baseline (local saves update the baseline, so local edits are never clobbered).
+5. cafm-store.tsx delta log line captures the pre-apply revision: from/to honest.
+6. Mobile in-app sync event log: lib/sync-events.ts ring buffer (last 20 events:
+   time, level, message, data), fed by syncLog(), rendered as a collapsible
+   "Sync log" in the drawer's sync section - phone debugging without DevTools.
+7. lib/room-identity.ts roomCodeConflictMessage (single source for route guard,
+   DB-error translator, location editor, import engine, client observe): same
+   floor -> "already used by another room on <bl> / <level> (\"<name>\")" instead
+   of repeating the same location twice.
+
+Mobile V45 -> V46 (version.ts + sw.js cache prefix cafm-mobile-v46, build-cloud
+regenerated). Verified (06-12-2026): check-code-health passed, web typecheck
+clean, mobile type-check shows only the pre-existing TableColumns TS2307,
+portal-sync tests 12 pass / 12 pre-existing WP-7 shim failures (unchanged, new
+V129 D.4 regression passes), build-cloud ok, CRLF intact. No Supabase SQL needed.
+
+Versions: PLATFORM_VERSION V128 -> V129, mobile V45 -> V46, VERSION-HISTORY
+entry, this section.

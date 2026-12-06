@@ -420,4 +420,36 @@ describe("portal synchronization", () => {
       expect((await db.get("workRequests", "WR-1"))?.Description).toBe("Inspect");
     });
   });
+
+  describe("V129 delta apply value fix (D.4 regression)", () => {
+    // Live bug 06-12: an answer corrected on one phone (Yes -> No) reached the second
+    // mobile PWA as a correction log entry but the displayed VALUE stayed "Yes".
+    // The delta apply must replace the answer value, not just the correction metadata.
+    const primeAnswered = async () => {
+      const db = await getDB();
+      const wr = {
+        ...original,
+        ChecklistResults: [{ stepId: "s1", passed: true, value: "Yes", completedAt: "2026-12-06T10:00:00.000Z" }],
+      };
+      await db.put("workRequests", wr);
+      await pushWorkRequestDelta("SITE-01" as SiteId, "TECH-001", revision, wr as unknown as Record<string, unknown>, ["seed-1"]);
+      return db;
+    };
+
+    it("delta read replaces the checklist answer VALUE (and the correction metadata) on the second client", async () => {
+      const db = await primeAnswered();
+      const corrected = {
+        ...original,
+        ChecklistResults: [{ stepId: "s1", passed: false, value: "No", previousValue: "Yes", lastCorrectedBy: "Gregor GOJKOŠEK", lastCorrectedAt: "2026-12-06T11:00:00.000Z", completedAt: "2026-12-06T10:00:00.000Z" }],
+      };
+      revision = 3;
+      deltaRead = { since: 2, changedKinds: ["workRequests"], changedWrIds: ["WR-1"], deletedWrIds: [], workRequests: [corrected], collections: {}, complete: true };
+      await synchronizePortal(db, "SITE-01" as SiteId, "TECH-001", [], []);
+      const stored = await db.get("workRequests", "WR-1");
+      const answer = stored?.ChecklistResults?.find((r) => r.stepId === "s1");
+      expect(answer?.value).toBe("No");
+      expect(answer?.previousValue).toBe("Yes");
+      expect(answer?.lastCorrectedBy).toBe("Gregor GOJKOŠEK");
+    });
+  });
 });

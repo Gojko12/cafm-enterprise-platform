@@ -974,3 +974,54 @@ Verified: check-code-health passed, shared-schema build + web typecheck
 clean, mobile type-check shows only the pre-existing TableColumns TS2307
 (mobile untouched, V45), build-cloud ok, CRLF intact. No Supabase SQL was
 needed (new site id is handled on demand by the state pipeline).
+
+V129 (Section 178) sync reliability - sync log insert fix, live-watch coverage,
+immediate mobile push, delta apply value fix. Root cause of the live 11:20-12:00
+incident (found by code trace + embedded-PG repro, /tmp/v97-rehearsal/step0-v129.cjs):
+route.ts fired appendSyncLog without await and sync-log.ts caught every error and
+latched supabaseLogAvailable="no" on ANY failure - so ONE transient blip (the
+11:54 concurrent-save 500 window) permanently switched the instance to the
+in-memory log: cafm_sync_log froze at max revision 158 while revisions 159-162
+were served as deltas from memory (exactly the observed count=3/max=158
+contradiction). Additionally supabaseRequest maps 409->null and the upsert never
+checked it (silent skip), and the log write had no retry unlike the save path.
+1. Sync log insert fix (lib/server/sync-log.ts): the table is now the PRIMARY,
+   VERIFIED path - appendSupabaseLog retries gateway blips (supabaseRequestWithRetry),
+   treats a null (409) upsert result as a failure, and re-selects the row to verify
+   it exists before trusting the write. Only definitive errors (table missing /
+   permission denied) latch the probe off; transient errors log at ERROR level and
+   set a degraded flag - the in-memory ring buffer keeps serving and the next write
+   retries the table (no more permanent silent fallback). Every /api/cafm-state
+   response now carries syncLogMode ("supabase"|"memory") in the body and the
+   X-CAFM-SyncLog header as the visible degraded-mode marker. Rehearsed on embedded
+   PG against the exact V126 schema: ALL 8 PASS (healthy writes verified in PG;
+   one 500 -> loud error + memory serves 157-159 + next healthy writes reach PG;
+   409-upsert is a loud failure, not silent; dropped table latches off loudly).
+2. Live-watch coverage: PMWorkRequestPopup (WR Details Popup, all tabs incl.
+   Checklist) now registers the V116 live-watch watcher on mount, so an open WR
+   view means 1s polls and the delta log line carries liveWatch: true.
+   Rehearsed: ALL 5 PASS (idle ~2500ms, live ~1000ms, refcounted, ON/OFF lines).
+3. Immediate push on mobile answer (App.tsx): checklist answers/WR edits now fire
+   engine.syncAfterChanges immediately - the 700ms setTimeout debounce (throttled to
+   ~1 min in a locked/backgrounded phone) is gone. Queue + conflict handling
+   unchanged; no continuous background polling added.
+4. Delta apply value fix (D.4): the sync layer was correct (applyDeltaRead replaces
+   the whole WR row - new regression test in portal-sync.test.ts passes: answer
+   VALUE + previousValue + lastCorrectedBy all update on the second client); the bug
+   was UI: MobileChecklist copied wr.ChecklistResults into useState once, so the
+   "Corrected by" line (read from the live prop) updated but the displayed value did
+   not. Fixed by adopting remote ChecklistResults when they differ from the local
+   baseline (local edits update the baseline on save, so nothing is clobbered).
+5. cafm-store.tsx: the delta log line now captures the pre-apply revision, so
+   from/to are honest (from no longer equals to).
+6. In-app sync event log (mobile): new lib/sync-events.ts ring buffer (last 20
+   events: time, level, message, data); syncLog() mirrors into it; MobileDrawer's
+   sync section shows a collapsible "Sync log" - phone debugging without DevTools.
+7. Rename wording (lib/room-identity.ts, single source): when the conflicting room
+   is on the same floor, the message now says the code is already used by another
+   room on this floor (naming it) instead of repeating the same location twice.
+Mobile V45 -> V46 (version.ts + sw.js cafm-mobile-v46; build-cloud regenerated).
+Verified: check-code-health passed, web typecheck clean, mobile type-check shows
+only the pre-existing TableColumns TS2307, portal-sync tests 12 pass / 12
+pre-existing WP-7 shim failures (unchanged; the new V129 D.4 regression passes),
+build-cloud ok, CRLF intact. No Supabase SQL needed (table exists and is healthy).

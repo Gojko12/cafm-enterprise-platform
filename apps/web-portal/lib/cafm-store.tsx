@@ -431,8 +431,11 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
             const source = isDelta ? applyDeltaToState(current.current as unknown as Record<string, unknown>, result.delta as StateDelta) : result.state;
             if (!source || typeof source !== "object" || !("workRequests" in source) || !Array.isArray((source as DemoData).workRequests)) throw new Error("Invalid server state.");
             const next = normalizeServerState(source as DemoData, site);
+            // V129 (Section 178): capture the pre-apply revision so the log line's
+            // from/to are honest (from used to print the already-updated revision).
+            const fromRevision = revision.current;
             revision.current = result.revision;
-            syncLog("info", isDelta ? "server revision changed, applying delta read" : "server state applied (full)", { from: revision.current, to: result.revision, bytes: result.bytes, workRequests: next.workRequests.length, ...(isDelta ? { kinds: (result.delta as StateDelta).changedKinds, wrs: (result.delta as StateDelta).changedWrIds.length } : {}), liveWatch: liveWatchCount > 0 });
+            syncLog("info", isDelta ? "server revision changed, applying delta read" : "server state applied (full)", { from: fromRevision, to: result.revision, bytes: result.bytes, workRequests: next.workRequests.length, ...(isDelta ? { kinds: (result.delta as StateDelta).changedKinds, wrs: (result.delta as StateDelta).changedWrIds.length } : {}), liveWatch: liveWatchCount > 0 });
             acknowledged.current = JSON.stringify(next);
             safeStorageSet(baseKey, JSON.stringify({ revision: revision.current }), site);
             current.current = next;

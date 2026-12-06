@@ -14,7 +14,7 @@ import { SiteStakeholderTeamSchema, SiteSlaConfigSchema, CifmPersonSchema, Onboa
 import { migratePmState, uniquePmsOrdersAcrossSites } from "@/lib/pm-orders";
 import { recordBlueprintRevisions } from "@/lib/pm-revisions";
 import { duplicateRoomMessage, roomsPkeyConflictMessage } from "@/lib/room-identity";
-import { appendSyncLog, buildStateDelta, computeSyncLogEntry, readSyncLog } from "@/lib/server/sync-log";
+import { appendSyncLog, buildStateDelta, computeSyncLogEntry, getSyncLogMode, readSyncLog } from "@/lib/server/sync-log";
 import { getSyncControlCached, refreshSyncControl } from "@/lib/server/sync-control";
 import { migrateWorkRequestIdsTo10Digits } from "@/lib/wr-id-migration";
 import { sanitizeStateForSite } from "@/lib/site-state-sanitize";
@@ -318,9 +318,12 @@ function reply(request: Request, body: unknown, status = 200) {
   // no client can miss a freeze/reload for longer than one poll cycle.
   const control = getSyncControlCached(scope(request));
   const payload = body && typeof body === "object" && !Array.isArray(body)
-    ? { ...(body as Record<string, unknown>), syncControl: { mode: control.mode, reloadEpoch: control.reloadEpoch, message: control.message } }
+    ? { ...(body as Record<string, unknown>), syncControl: { mode: control.mode, reloadEpoch: control.reloadEpoch, message: control.message },
+      // V129 (Section 178): visible degraded-mode marker - "memory" means the
+      // cafm_sync_log table write path failed and deltas are served in-memory.
+      syncLogMode: getSyncLogMode() }
     : body;
-  return NextResponse.json(payload, { status, headers: cors(request) });
+  return NextResponse.json(payload, { status, headers: { ...cors(request), "X-CAFM-SyncLog": getSyncLogMode() } });
 }
 
 function stamp(wr: Record<string, unknown>) {
