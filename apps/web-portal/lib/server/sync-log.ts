@@ -156,7 +156,10 @@ async function appendSupabaseLog(storage: Extract<Backend, { kind: "supabase" }>
   // accept the silent 409->null mapping as success - a null upsert result is a failure.
   const result = await supabaseRequestWithRetry(storage, "/cafm_sync_log", {
     method: "POST",
-    headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+    // V130 (Section 179): return=representation, NOT return=minimal - real PostgREST
+    // answers return=minimal upserts with 201 + EMPTY body and response.json() throws
+    // "Unexpected end of JSON input" on every log write.
+    headers: { Prefer: "resolution=merge-duplicates,return=representation" },
     body: JSON.stringify({
       site_id: site, revision: latest.revision,
       changed_kinds: latest.changedKinds, changed_wr_ids: latest.changedWrIds, deleted_wr_ids: latest.deletedWrIds,

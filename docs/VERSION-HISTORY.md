@@ -1025,3 +1025,32 @@ Verified: check-code-health passed, web typecheck clean, mobile type-check shows
 only the pre-existing TableColumns TS2307, portal-sync tests 12 pass / 12
 pre-existing WP-7 shim failures (unchanged; the new V129 D.4 regression passes),
 build-cloud ok, CRLF intact. No Supabase SQL needed (table exists and is healthy).
+
+V130 (Section 179) PostgREST empty-body upsert fix. Live V127 evidence: every
+POST /api/cafm-sync-control returned 500 in the browser, yet every control write
+landed (mode=normal at 13:06:55, freeze/reload/audit all worked) - because
+supabaseRequest() ends with response.json() on ANY 2xx, and real PostgREST
+answers a `Prefer: resolution=merge-duplicates,return=minimal` upsert with 201
+and an EMPTY body, so response.json() threw "Unexpected end of JSON input" and
+the route turned that into a 500 AFTER the row was written. Both upsert callers
+were affected: sync-control.ts writeAll (live bug) and sync-log.ts
+appendSupabaseLog (V129 code) - which would have made every sync-log write throw
+and latch the degraded mode on deploy.
+Fix (server-side only, mobile unchanged, stays V46): both upsert callers now
+send `resolution=merge-duplicates,return=representation`, so PostgREST returns
+the upserted row and response.json() parses fine. supabaseRequest itself is
+unchanged (returning null for empty bodies would collide with the V129 rule
+"null upsert result is a failure"); the prune DELETE already used the default
+Prefer and is untouched.
+Rehearsal (embedded PG, exact V126/V127 schemas, REAL database.ts bundled with
+only fetch emulated - the gateway answers return=minimal POSTs with 201 + empty
+body exactly like real PostgREST): ALL 14 PASS - R0 reproduces the live bug
+(empty body -> .json() throws); R1-R8 rerun the V129 sync-log scenarios (healthy
+writes verified; transient 500 loud + degraded + recovery; 409 loud; definitive
+drop latches); R9 the fixed upsert succeeds with no throw and the verify
+re-select passes; R10 writeSyncControl returns the record with no empty-body
+throw; R11 double apply is idempotent (history grows, epoch stable in normal
+mode, bumps only for reload) and the row persists in PG.
+Verified: check-code-health passed, tsc clean in shared-schema + web-portal,
+mobile type-check shows only the pre-existing TableColumns TS2307, build-cloud
+ok, CRLF intact. No Supabase SQL needed.

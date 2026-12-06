@@ -97,7 +97,11 @@ async function writeAll(storage: Backend, records: Map<string, SyncControlRecord
       for (const record of records.values()) {
         await supabaseRequest(storage, "/cafm_sync_control", {
           method: "POST",
-          headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+          // V130 (Section 179): return=representation, NOT return=minimal - real
+          // PostgREST answers return=minimal upserts with 201 + EMPTY body and
+          // response.json() then throws "Unexpected end of JSON input" (500 after
+          // the row was already written).
+          headers: { Prefer: "resolution=merge-duplicates,return=representation" },
           body: JSON.stringify({
             site_id: record.siteId, mode: record.mode, reload_epoch: record.reloadEpoch,
             message: record.message, updated_at: record.updatedAt, updated_by: record.updatedBy, history: record.history,

@@ -2453,3 +2453,48 @@ V129 D.4 regression passes), build-cloud ok, CRLF intact. No Supabase SQL needed
 
 Versions: PLATFORM_VERSION V128 -> V129, mobile V45 -> V46, VERSION-HISTORY
 entry, this section.
+
+## Section 179: PostgREST empty-body upsert fix (V130, mobile V46 unchanged)
+
+Live evidence 06-12 (V127): every POST /api/cafm-sync-control answered 500 in the
+browser console, yet every control write landed in SQL (mode=normal at 13:06:55;
+freeze banner, reload flow and audit trail all worked). Root cause:
+supabaseRequest() (lib/server/database.ts) ends with `return response.json()` on
+ANY 2xx response, and real PostgREST answers a
+`Prefer: resolution=merge-duplicates,return=minimal` upsert with 201 and an EMPTY
+body - so response.json() threw "Unexpected end of JSON input" and the route
+mapped that to a 500 AFTER the row was already written. Both upsert callers were
+affected: lib/server/sync-control.ts writeAll (the live V127 bug) and
+lib/server/sync-log.ts appendSupabaseLog (V129 code) - deploying V129 unfixed
+would have made every sync-log write throw and latch the degraded in-memory mode.
+
+Fix (locked, server-side only): both upsert callers now send
+`resolution=merge-duplicates,return=representation`, so PostgREST returns the
+upserted row and response.json() parses fine. supabaseRequest itself is
+deliberately unchanged - returning null for empty bodies would collide with the
+V129 rule "null upsert result is a failure" (the 409 mapping). The prune DELETE
+already used the default Prefer and parses fine; untouched. Mobile code unchanged
+(mobile stays V46).
+
+Rehearsal (embedded PG, exact V126/V127 schemas; the REAL database.ts bundled
+with only fetch emulated, so the gateway answers return=minimal POSTs with 201 +
+empty body exactly like real PostgREST): ALL 14 PASS - R0 reproduces the live bug
+(empty body -> .json() throws); R1-R8 rerun the V129 sync-log scenarios against
+the realistic gateway (healthy writes verified in PG; transient 500 = loud error
++ degraded memory + next writes recover; 409-upsert = loud failure; dropped table
+latches off loudly); R9 the fixed upsert succeeds with no throw and the verify
+re-select passes; R10 writeSyncControl returns the record with no empty-body
+throw; R11 applying the same control twice is idempotent (history grows by one,
+reload_epoch stable in normal mode, bumps only for reload) and the row persists.
+
+Verified (06-12-2026): check-code-health passed, tsc clean in shared-schema and
+web-portal, mobile type-check shows only the pre-existing TableColumns TS2307,
+build-cloud ok, CRLF intact. No Supabase SQL needed.
+
+Deploy order stays with Gregor: first push ships V128 (Snowdon), the second push
+ships V129 + V130 together (sidebar shows V130), then the latency / sync-log
+verification runs on V130 - cafm_sync_log count/max should now climb with every
+save.
+
+Versions: PLATFORM_VERSION V129 -> V130, mobile stays V46, VERSION-HISTORY
+entry, this section.
