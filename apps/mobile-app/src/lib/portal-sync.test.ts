@@ -452,4 +452,41 @@ describe("portal synchronization", () => {
       expect(answer?.lastCorrectedBy).toBe("Gregor GOJKOŠEK");
     });
   });
+
+  describe("V131 photo attachment regression (whole-WR put with Attachments)", () => {
+    // Live bug 06-12: a photo + comment saved on the phone (ExecutionHub whole-WR put)
+    // showed the "Added 1 photo." log line on web but no attachment link. The whole-WR
+    // put must carry Attachments to the server, and they must survive BOTH the delta
+    // read and the full-state read on the web side.
+    const photo = { id: "ph-1", name: "photo-1.jpg", type: "image/jpeg", dataUrl: "data:image/jpeg;base64," + "A".repeat(200000) };
+
+    it("whole-WR put with Attachments reaches the server state and both web read paths", async () => {
+      const db = await getDB();
+      await db.put("workRequests", original);
+      const engine = new OfflineEngine();
+      // ExecutionHub path: one whole-WR save carrying Attachments + the log line
+      await engine.saveWorkRequest({ ...original, Attachments: [photo], Activity: [...(original.Activity ?? []), { id: "log-photo", kind: "log", actorId: "TECH-001", actorName: "Tech", actorRole: "MobileTechnician", createdAt: "2026-12-06T10:00:00Z", text: "Added 1 photo." }] } as unknown as BaseWorkRequest);
+      // drain through synchronizePortal directly (dodges the known WP-7 tx.store.index shim gap)
+      const queued = await db.getAll("syncQueue");
+      await synchronizePortal(db, "SITE-01" as SiteId, "TECH-001", queued, []);
+      // server state carries the attachment
+      const serverWr = state.workRequests.find((w) => w.WR_ID === "WR-1");
+      expect(serverWr?.Attachments?.[0]?.dataUrl).toBe(photo.dataUrl);
+      expect(serverWr?.Activity?.some((a) => a.text === "Added 1 photo.")).toBe(true);
+      // delta read path (web GET ?since=): changed WR row carries Attachments
+      const withPhoto = { ...original, Attachments: [photo] };
+      deltaRead = { since: revision - 1, changedKinds: ["workRequests"], changedWrIds: ["WR-1"], deletedWrIds: [], workRequests: [withPhoto], collections: {}, complete: true };
+      await synchronizePortal(db, "SITE-01" as SiteId, "TECH-001", [], []);
+      const afterDelta = await db.get("workRequests", "WR-1");
+      expect(afterDelta?.Attachments?.[0]?.dataUrl).toBe(photo.dataUrl);
+      // full-state read path: server state carries Attachments into the local db
+      state.workRequests = [withPhoto];
+      deltaRead = null;
+      fullGetCount = 0;
+      await synchronizePortal(db, "SITE-01" as SiteId, "TECH-001", [], []);
+      expect(fullGetCount).toBe(1);
+      const afterFull = await db.get("workRequests", "WR-1");
+      expect(afterFull?.Attachments?.[0]?.dataUrl).toBe(photo.dataUrl);
+    });
+  });
 });

@@ -2498,3 +2498,52 @@ save.
 
 Versions: PLATFORM_VERSION V129 -> V130, mobile stays V46, VERSION-HISTORY
 entry, this section.
+
+## Section 180: Snowdon move cross-site guard fixes + mobile photo attachment fix (V131, mobile V47)
+
+Mission A - scripts/move-snowdon-to-demo-site.cjs now passes every live-route
+guard, rehearsed end-to-end against a LOCAL real web-portal (surgery backup
+loaded into 02-ESOC on a wiped disk backend; never against production):
+1. Audit referential integrity: the route validates auditFindings /
+   auditInspections / auditImports against the auditCampaigns of the SAME state
+   (campaignId must exist). A campaign that also covers other buildings now
+   STAYS in 02-ESOC with S01-BL-2 removed from buildingIds and is COPIED into
+   03-DEMO under the same id (siteId re-scoped); only a Snowdon-only campaign
+   moves entirely and cascades all of its findings/inspections/imports.
+2. Terminal PMs (100% Closed / 27% Cancelled) are pinned by wr-governance:
+   removing one from a site is a 403 and creating a new terminal PM in another
+   site is a 403. They stay in 02-ESOC deep-equal (logged as pinned), only
+   non-terminal WRs move to 03-DEMO.
+3. Cross-site PMS guard: the demo seed allocates showcase PM orders from the
+   demo's own watermark, colliding with other sites' ScheduleIds - every demo
+   schedule id that exists at another site (and is not already stored in
+   03-DEMO) is renumbered above the global max and deep-remapped (WR links,
+   suppressions, etc.).
+4. Write order: the stripped 02-ESOC is POSTed FIRST (with 409 re-get/restrip),
+   then 03-DEMO; if the demo write fails, a ROLLBACK re-POSTs the original
+   02-ESOC state. Copied blueprints keep being renumbered above the GLOBAL CB
+   max so the CB-prefix guard passes.
+Rehearsal (all PASS): R1 zero S01-BL-2 references left in 02-ESOC except the 4
+governance-pinned terminal PMs; R2 demo POST ok (revision 1); R3 demo showcase
+intact (19 rooms, 62 equipment, 7 WRs, 16 PMS orders, 10 BIM links, split
+campaign copies scoped to S01-BL-2 with 5 findings + 18 inspections); R4
+sabotaged demo POST -> automatic rollback restored 02-ESOC to its original
+content, 03-DEMO untouched; R5 no cross-site CB-prefix or PMS collisions, all
+references remapped; R6 zero _-prefixed keys in the POSTed state; a second
+--apply run is an idempotent no-op.
+
+Mission B - mobile photo attachments: Attachments on a work request survive the
+full POST, delta POST, GET ?since= delta and full GET round-trips through the
+real route (repro against the local server), and the web portal renders them
+(PMDocumentsPanel, WRActivityTimeline). Locked by the "V131 photo attachment
+regression" test in apps/mobile-app/src/lib/portal-sync.test.ts (it uses
+db.getAll("syncQueue") + synchronizePortal directly instead of engine.syncNow()
+to avoid the pre-existing WP-7 tx.store.index shim failures).
+
+Verified (06-12-2026): check-code-health passed, tsc clean in shared-schema and
+web-portal, mobile type-check shows only the pre-existing TableColumns TS2307,
+vitest 13 passed / 12 pre-existing WP-7 failed (the V131 test passes),
+build-cloud ok, CRLF intact. No Supabase SQL needed.
+
+Versions: PLATFORM_VERSION V130 -> V131, mobile V46 -> V47 (sw.js cache
+cafm-mobile-v47), VERSION-HISTORY entry, this section.

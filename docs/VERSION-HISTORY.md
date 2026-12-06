@@ -1054,3 +1054,36 @@ mode, bumps only for reload) and the row persists in PG.
 Verified: check-code-health passed, tsc clean in shared-schema + web-portal,
 mobile type-check shows only the pre-existing TableColumns TS2307, build-cloud
 ok, CRLF intact. No Supabase SQL needed.
+
+V131 (Section 180) Snowdon move cross-site guard fixes + mobile photo attachment fix.
+Mission A (scripts/move-snowdon-to-demo-site.cjs, rehearsed end-to-end against a
+LOCAL real web-portal server with the surgery backup loaded into 02-ESOC; never
+against production): the live route rejected the V128 move in four ways, all
+fixed - (1) auditFindings/auditInspections/auditImports validate campaignId per
+site, so a cross-building audit campaign now STAYS in 02-ESOC with S01-BL-2
+removed from buildingIds and is COPIED to 03-DEMO under the same id (only a
+Snowdon-only campaign moves, cascading all its findings/inspections/imports);
+(2) terminal PMs (100/27) are pinned by wr-governance (cannot be removed from a
+site nor created in another), so they stay frozen in 02-ESOC and are reported -
+only non-terminal WRs move; (3) the 03-DEMO seed's showcase PM orders collided
+with 02-ESOC's remaining ScheduleIds, so every cross-site PMS id is renumbered
+above the global max (00288-00297 in the rehearsal) and deep-remapped; (4) write
+order flipped (stripped source POSTed first, demo second) with a ROLLBACK that
+re-POSTs the original source if the demo write fails - rehearsed by sabotaging
+the demo POST. Copied blueprints keep being renumbered above the GLOBAL CB max
+(CB-0429..CB-0437 in the rehearsal). Rehearsal results: R1 PASS (zero S01-BL-2
+refs left in 02-ESOC except the 4 pinned terminal PMs), R2 PASS (demo POST ok),
+R3 PASS (demo showcase intact: 19 rooms / 62 equipment / 7 WRs / 16 PMS / 10 BIM
+links), R4 PASS (rollback restored the source, demo untouched), R5 PASS (no
+cross-site CB-prefix or PMS collisions, all references remapped), R6 PASS (zero
+_-prefixed keys POSTed), and a second --apply run is an idempotent no-op.
+Mission B (mobile photo attachments): an end-to-end repro against the local
+route proved Attachments survive the full POST, delta POST, GET ?since= delta and
+full GET, and the web portal renders them (PMDocumentsPanel, WRActivityTimeline);
+the "V131 photo attachment regression" test in
+apps/mobile-app/src/lib/portal-sync.test.ts locks the behavior (passes; the 12
+WP-7 failures in that file are pre-existing and untouched).
+Verified: check-code-health passed, tsc clean in shared-schema + web-portal,
+mobile type-check shows only the pre-existing TableColumns TS2307, vitest 13
+passed / 12 pre-existing WP-7 failed (the V131 test passes), build-cloud ok,
+CRLF intact. No Supabase SQL needed. Mobile V46 -> V47 (sw.js cafm-mobile-v47).
