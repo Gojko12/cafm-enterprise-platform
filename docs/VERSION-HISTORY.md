@@ -1268,3 +1268,58 @@ pre-existing TableColumns TS2307, vitest 15 passed / 12 pre-existing WP-7 failed
 build-cloud ok (mobile bundle V49 + cafm-mobile-v49), CRLF intact. No Supabase write
 was run; scripts/supabase-v133-partial-save.sql is rehearsed and ready to paste AFTER
 the push.
+
+V134 (Section 183) DB truth, field-level timestamped edits, pure-mirror cache. Live
+evidence 07-12 (UTC): the V133 per-instance state cache diverged from the DB and
+served reads - a phone pushed six revisions (206-211) that the DB does NOT contain
+(whole-table scans find nothing) while web AND mobile displayed them; 18 ghost
+V105-test FJs reached the DB via Gregor's own web pushes after a failed ESA-tester
+save leaked them into the route cache; one web comment push carried 283-285 KB with
+wrs=7 (six rider WRs the browser never edited). Gregor's locked model is now the
+law: small field-level edits with ms timestamps go to the DB; the DB applies them in
+order; devices fill from the DB. VALUE fields last-writer-wins by SERVER RECEIVE
+time (device clocks advisory tiebreaks only); LIST fields (Activity, Attachments,
+QA entries...) UNION never replace. The V132 whole-record same-WR LWW is superseded.
+
+1. CACHE = PURE MIRROR (data-loss fix): lib/server/state-cache.ts may be written ONLY
+   from (i) a confirmed DB read and (ii) a save the DB confirmed (PostgREST success,
+   V130 return=representation rule). Never from an incoming payload, never on a
+   failed save; after ANY failed save (409/5xx/timeout) invalidateStateCache() drops
+   the cache so the next read re-hydrates from the DB. Save-time diffs run against
+   DB-confirmed state only. Property proven in R16/R17: wiping the cache never changes
+   what clients see, except removing ghost data.
+2. SYNC LOG TRUTH: scripts/supabase-v134-sync-log-truth.sql (idempotent, SAME 9-arg
+   signature so the deployed V133 route works before/after the paste, service_role-
+   only EXECUTE, NOT pasted - Gregor pastes AFTER the V134 push): the partial RPC now
+   computes cafm_sync_log.changed_wr_ids/deleted_wr_ids from the ACTUAL row diffs
+   (RETURNING + IS DISTINCT FROM), never from the payload's claims; a no-op save
+   writes no ids. The route's fallback append uses resolution=ignore-duplicates so
+   the RPC's in-transaction truth row is never clobbered. Rehearsed offline (embedded
+   PG, applied twice, 7/7 PASS incl. no-op -> '[]', delete RETURNING, conflict
+   rollback).
+3. FIELD PATCHES (web): lib/wr-patches.ts - the store pushes buildPatchDelta() output:
+   per-WR field patches (changed value fields + ms timestamps + list appends) for the
+   DIRTY WRs only; whole records only for locally created WRs. A comment push is one
+   patch, 296 bytes in rehearsal (was 283 KB, wrs=7 -> wrs=1), riders never flushed.
+4. SERVER MERGE BY TIMESTAMP (both envelopes): the route translates delta.wrPatches AND
+   whole records in delta.workRequests (mobile V49 fast path, wire unchanged - no
+   mobile release) into patch sets stamped at server receive time and runs
+   applyWrPatches: value fields LWW by receive order, list fields UNION by stable id
+   (Attachments keep the V132 server-wins rule), no-op patches leave the row untouched.
+   A mobile whole-record push can no longer wipe another device's comment/photo.
+5. V133 INTACT: push visibility lines, 409 rebase + atomic success registration,
+   AbortSignal timeouts, [cafm-save]/[cafm-save-conflict] lines, attribution, V126 wire
+   semantics, V129 409-null, V130 return=representation, single 502/503/504 retry.
+   Mobile NOT touched (server-side translation only) - stays V49 / cafm-mobile-v49.
+
+Rehearsal (real dev route + mini-PostgREST gateway + embedded PG, full V44..V134
+schema): R16-R21 ALL 20 PASS (cache purity on failed save, leak kill, race replay
+with field patches + repeat-fire + mobile whole-record union, KB-scale wrs=1 payload,
+sync-log truth incl. no-op) and R22 = the V133 R9-R15 suite re-run ALL 36 PASS plus
+the V126 conditional-GET semantics (unchanged/delta/full). SQL rehearsal 7/7 PASS.
+
+Verified: check-code-health passed, tsc clean in web-portal + shared-schema, mobile
+tsc shows only the pre-existing TableColumns TS2307 (mobile code untouched),
+build-cloud ok, CRLF intact. No Supabase write was run;
+scripts/supabase-v134-sync-log-truth.sql is rehearsed and ready to paste AFTER the
+push.

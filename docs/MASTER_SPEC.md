@@ -2729,3 +2729,81 @@ route uses the full-save fallback and old rows keep the backfilled defaults).
 
 Versions: PLATFORM_VERSION V132 -> V133, mobile V48 -> V49 (sw.js cafm-mobile-v49),
 VERSION-HISTORY entry, this section.
+
+## Section 183: DB truth, field-level timestamped edits, pure-mirror cache (V134, mobile V49 unchanged)
+
+Why (live 07-12, UTC): the V133 per-instance cache diverged from the DB - a phone
+pushed revisions 206-211 whose content the DB does NOT contain (whole-table scans)
+while web and mobile displayed it; 18 ghost FJs reached the DB via Gregor's own web
+pushes after a failed tester save leaked records into the route cache; one web
+comment push carried 283-285 KB with wrs=7 (rider WRs never edited). LOCKED MODEL
+(Gregor's verdict): small field-level edits with millisecond timestamps go to the DB;
+the DB applies them in order; devices fill from the DB. VALUE fields: last-writer-
+wins by SERVER RECEIVE time (device clocks are advisory tiebreaks only). LIST fields
+(comments/Activity, photos/Attachments, QA entries): UNION by stable id, never
+replace. The V132 same-WR whole-record LWW policy is SUPERSEDED by this.
+
+1. CACHE = PURE MIRROR (apps/web-portal/lib/server/state-cache.ts): the cache may be
+   written ONLY from (i) a confirmed DB read and (ii) a save the DB confirmed
+   (PostgREST success with Prefer return=representation, the V130 rule) - never from
+   an incoming push payload and never on a failed save. After ANY failed save
+   (409/5xx/timeout) the route calls invalidateStateCache(), so the next read
+   re-hydrates from the DB. Save-time diffs are computed against DB-confirmed state
+   only. Property: wiping the cache never changes what clients see, except removing
+   ghost data.
+
+2. SYNC LOG TRUTH (scripts/supabase-v134-sync-log-truth.sql, idempotent, SAME 9-arg
+   signature as V133 so the deployed route works before/after the paste,
+   service_role-only EXECUTE, written NOT pasted - Gregor pastes AFTER the V134
+   push; rollback = re-paste supabase-v133-partial-save.sql): the partial RPC derives
+   cafm_sync_log.changed_wr_ids / deleted_wr_ids from the ACTUAL row diffs of the WR
+   upsert/delete (RETURNING + IS DISTINCT FROM), never from the payload's claims; a
+   save that writes nothing records no ids. The route's fallback sync-log append now
+   uses resolution=ignore-duplicates, so the RPC's in-transaction attributed truth
+   row (actor/source included) is never overwritten.
+
+3. FIELD-LEVEL PATCH ENVELOPE: the delta payload may carry wrPatches:
+   [{ wrId, set: { field: { value, at } }, append: { listField: [items] } }] alongside
+   the existing workRequests/deletedWrIds/collections (all backward compatible).
+   lib/wr-patches.ts is shared by client and route: buildPatchDelta (web push: patches
+   for the dirty WRs only, whole records only for locally created WRs - riders never
+   flush), recordToPatch (whole record -> patch set), applyWrPatches (server merge:
+   value fields LWW by server receive order, list fields UNION by stable id with the
+   V132 server-wins Attachments rule, no-op patches leave the row untouched so a
+   no-op save writes nothing), applyDeltaPatches (route: wrPatches + translated
+   whole-record workRequests, then Stage B collections/deletes).
+
+4. MOBILE V49 COMPATIBILITY: the wire is unchanged - the delta fast path's whole-
+   record workRequests are translated server-side into patch sets stamped at push
+   receive time and run the SAME merge, so a phone push can no longer wipe another
+   device's comment/photo. No mobile code change, no version bump (stays V49 /
+   cafm-mobile-v49).
+
+5. V133 INTACT: push visibility lines, 409 rebase + atomic success registration,
+   AbortSignal timeouts, [cafm-save]/[cafm-save-conflict] lines, attribution columns,
+   V126 wire semantics (unchanged/delta/full), V129 409->null rule, V130
+   return=representation rule, single 502/503/504 retry - all unchanged.
+
+Rehearsal (real dev route on :3000 + mini-PostgREST gateway + embedded PG with the
+full V44..V134 schema, surgery backup seeded): R16 cache purity (failed save -> cache
+invalidated, next GET re-reads blocks from the DB and returns DB truth, not the
+failed payload; confirmed save -> cache hit with zero block reads), R17 leak kill
+(ghost save fails midway, second actor's read and push never see/flush it), R18
+race replay (different fields both survive; same field -> later server-received wins;
+mobile whole-record push unions the web comment), R19 payload (one comment push =
+one 296-byte patch, wrs=1, riders not flushed), R20 sync-log truth (changed ids =
+actual DB diff, no-op -> [], ignore-duplicates append), R21 mobile whole-record
+compat. R22 regression: the V133 R9-R15 suite re-run ALL 36 PASS, V126 conditional-
+GET semantics unchanged. SQL rehearsal: 7/7 PASS.
+
+Verification after Gregor deploys (his checklist): sidebar V134; EXPECTED NOT A BUG -
+the deploy wipes the cache, so the ghost race phone data vanishes from all devices
+(it was never in the DB); Test D race repeated -> both edits on all devices, loser
+logs 'rebased onto revision <n>'; web comment save shows wrs=1 and KB-scale bytes in [cafm-save];
+phone<->web within 5-10 s; attribution query unchanged. Paste order: push + Render
+deploy FIRST, then scripts/supabase-v134-sync-log-truth.sql in the Supabase SQL
+editor. Run the battery in a quiet window (no ESA testers active, or Sync Control
+readonly).
+
+Versions: PLATFORM_VERSION V133 -> V134, mobile unchanged V49 (sw.js cafm-mobile-
+v49), VERSION-HISTORY entry, this section.

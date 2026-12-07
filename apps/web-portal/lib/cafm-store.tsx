@@ -18,6 +18,7 @@ import { applyDeltaToState, deltaIsComplete, type StateDelta } from "./sync-delt
 import type { GovernanceProof } from "./wr-governance-types";
 import { stateRequest, StateRequestError } from "./cafm-state-request";
 import { buildSyncDelta } from "./sync-delta";
+import { buildPatchDelta } from "./wr-patches"; // V134 (Section 183): field-level patches, dirty WRs only
 import { PollBackoff, syncLog } from "./sync-log";
 
 import { ConflictBackoff, isConflictError } from "./conflict-backoff";
@@ -360,13 +361,12 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
           }
           outgoing = scopeData(migrateWorkRequestIdsTo10Digits(outgoing), site);
           serialized = JSON.stringify(outgoing);
-          // Stage B: push only what changed since the acknowledged server state (full upload before the first ack).
           const deltaBase: unknown = acknowledged.current ? JSON.parse(acknowledged.current) : null;
-          const deltaPayload = deltaBase ? buildSyncDelta(deltaBase, outgoing) : null;
+          // V134 (Section 183): field patches for dirty WRs only - no riders, KB-scale.
+          const deltaPayload = deltaBase ? buildPatchDelta(deltaBase, outgoing, dirtyWrIdsRef.current) : null;
           const pushBody = deltaPayload ? { revision: revision.current, delta: deltaPayload } : { revision: revision.current, state: outgoing };
           const pushActor = pendingActor.current ?? personRef.current;
-          // V133 (Section 182): every push is visible - start line, "still waiting" at 15 s, success line with duration + revision.
-          const watch = pushStart(site, pushActor, revision.current, JSON.stringify(pushBody).length, deltaPayload ? Object.keys(deltaPayload.collections) : ["<full>"], deltaPayload ? deltaPayload.workRequests.length : 0);
+          const watch = pushStart(site, pushActor, revision.current, JSON.stringify(pushBody).length, deltaPayload ? [...Object.keys(deltaPayload.collections), "wrPatches"] : ["<full>"], deltaPayload ? (deltaPayload.wrPatches?.length ?? 0) + deltaPayload.workRequests.length : 0);
           let result: Awaited<ReturnType<typeof stateRequest>>;
           try {
             result = await stateRequest(site, pushActor, "POST", pushBody, pendingActor.current ?? actorIdRef.current);

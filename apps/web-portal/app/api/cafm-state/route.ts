@@ -7,7 +7,9 @@ import { loadSupabaseRaw, persistenceError, replaceDatabase, resolveBackend, sup
 import { saveSitePartial } from "@/lib/server/partial-save";
 // V133 (Section 182): read-side cache (per-instance, keyed by the revision
 // signature) and the one-line-per-write [cafm-save] / [cafm-save-conflict] loggers.
-import { fetchRevisionRows, getCachedDatabase, noteSiteSaved, setCachedDatabase, signatureOf, type RevisionRow } from "@/lib/server/state-cache";
+import { fetchRevisionRows, getCachedDatabase, invalidateStateCache, noteSiteSaved, setCachedDatabase, signatureOf, type RevisionRow } from "@/lib/server/state-cache";
+// V134 (Section 183): field-level WR patches; whole-record (mobile) deltas translated to patches.
+import { applyDeltaPatches, type PatchDelta } from "@/lib/wr-patches";
 import { conflictLogLine, requestSource, saveLogLine } from "@/lib/server/save-log";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -28,12 +30,9 @@ import { acquireWriteLock } from "@/lib/state-write-lock";
 import { migrateFeatureMatrix } from "@/lib/feature-migration";
 import { migrateWorkRequestTargetKeys } from "@/lib/wr-target-repair";
 import { hasInvalidLockedOverrides, validateGovernance } from "@/lib/wr-governance";
-// V112 (Section 161): WP-6 ops readiness - structured logging (correlation
-// IDs come from middleware.ts) and observe-mode EquipmentSchema drift
-// detection on every state save.
+// V112 (Section 161): structured logging + observe-mode EquipmentSchema drift detection.
 import { log } from "@/lib/server/logging";
 import { observeEquipmentState } from "@/lib/server/equipment-check";
-import { applySyncDelta } from "@/lib/sync-delta";
 import { observeReadActor, resolveRequestActor } from "@/lib/server/actor";
 
 export const runtime = "nodejs";
@@ -261,9 +260,7 @@ const stateSchema = z.object({
     kind: z.enum(["serves", "feeds", "cools", "backsup"]), note: z.string().optional(),
     createdBy: z.string().min(1), createdAt: z.string().min(1),
   })).optional(),
-  // V83 (Section 133): CAD plan metadata (transform, alignment, history).
-  // The plan files themselves live in Supabase Storage bucket "cad-plans";
-  // only this small metadata rides the synced state blob.
+  // V83 (Section 133): CAD plan metadata rides the synced state blob (files live in Storage).
   cadPlans: z.array(z.object({
     id: z.string().min(1), siteId: z.string().min(1), buildingId: z.string().min(1), levelName: z.string().min(1),
     format: z.enum(["dxf", "pdf", "png", "jpg"]), fileName: z.string().min(1),
@@ -292,12 +289,18 @@ const payloadSchema = z.preprocess(migrateLegacySiteIds, z.object({
   revision: z.number().int().nonnegative(), state: stateSchema,
   governanceProof: governanceProofSchema.optional(),
 }));
-// Stage B (Section 96): a delta POST carries only changed collections and changed work-request
-// records; the route applies it onto the stored site state. Full-state POSTs are unchanged.
+// Stage B (Section 96): a delta POST carries only changed collections/WRs; full-state POSTs unchanged.
+// V134 (Section 183): a delta may also carry wrPatches - per-WR field-level edits.
+const wrPatchSchema = z.object({
+  wrId: z.string().min(1),
+  set: z.record(z.string(), z.object({ value: z.unknown(), at: z.number() })).optional(),
+  append: z.record(z.string(), z.array(z.unknown())).optional(),
+});
 const deltaPayloadSchema = z.object({
   revision: z.number().int().nonnegative(),
   delta: z.object({
     workRequests: z.array(z.record(z.string(), z.unknown())),
+    wrPatches: z.array(wrPatchSchema).optional(),
     deletedWrIds: z.array(z.string().min(1)),
     collections: z.record(z.string(), z.union([z.array(z.unknown()), z.record(z.string(), z.unknown()), z.string(), z.number(), z.boolean()])),
   }),
@@ -319,9 +322,7 @@ declare global {
 const maxBytes = 32 * 1024 * 1024;
 
 function reply(request: Request, body: unknown, status = 200) {
-  // V127 (Section 176): EVERY response (full GET, unchanged fast path, delta
-  // read, POST save, and every error body) carries the effective syncControl so
-  // no client can miss a freeze/reload for longer than one poll cycle.
+  // V127 (Section 176): EVERY response carries the effective syncControl (freeze/reload within one poll).
   const control = getSyncControlCached(scope(request));
   const payload = body && typeof body === "object" && !Array.isArray(body)
     ? { ...(body as Record<string, unknown>), syncControl: { mode: control.mode, reloadEpoch: control.reloadEpoch, message: control.message },
@@ -458,10 +459,7 @@ export async function GET(request: Request) {
       response.headers.set("X-CAFM-Unchanged", "1");
       return response;
     }
-    // V126 (Section 175): delta read. A client whose revision is inside the
-    // change-log window gets a small envelope (changed kinds + changed WR rows)
-    // instead of the multi-megabyte full state. Older-than-window / first load /
-    // incomplete deltas fall through to the full state exactly as today.
+    // V126 (Section 175): delta read - in-window revision gets a small envelope; else full state as today.
     const sinceParam = new URL(request.url).searchParams.get("since");
     const since = sinceParam !== null && /^\d+$/.test(sinceParam) ? Number(sinceParam) : null;
     if (since !== null && current && since > 0 && since < current.revision) {
@@ -527,7 +525,8 @@ export async function POST(request: Request) {
       const delta = deltaPayloadSchema.safeParse(json);
       if (!delta.success) return reply(request, { error: "Invalid delta or revision.", details: delta.error.issues }, 400);
       if (!current) return reply(request, { error: "This site has no stored state yet; upload one full state first." }, 409);
-      const mergedState = stateSchema.safeParse(applySyncDelta(current.state, delta.data.delta));
+      // V134 (Section 183): field patches + whole-record translation merge by server receive time.
+      const mergedState = stateSchema.safeParse(applyDeltaPatches(current.state as Record<string, unknown>, delta.data.delta as PatchDelta, requestStartedAt));
       if (!mergedState.success) return reply(request, { error: "Invalid delta state.", details: mergedState.error.issues }, 400);
       parsed = { data: { revision: delta.data.revision, state: mergedState.data, governanceProof: delta.data.governanceProof } };
     } else {
@@ -544,6 +543,8 @@ export async function POST(request: Request) {
     if (parsed.data.revision !== (current?.revision ?? 0)) {
       // V133 (Section 182): one [cafm-save-conflict] line per refused save (no log per read).
       log.info(conflictLogLine(site, actorName, parsed.data.revision, current?.revision ?? 0), { site }, request);
+      // V134 (Section 183): a refused save must never touch the cache - drop it so the next read re-hydrates from the DB.
+      invalidateStateCache();
       return reply(request, { error: "State has changed; reload and resolve the conflict.", revision: current?.revision ?? 0 }, 409);
     }
     const existing = new Set((current?.state.workRequests ?? []).map((wr) => wr.WR_ID));
@@ -592,9 +593,8 @@ export async function POST(request: Request) {
         return reply(request, { error: violation, details: { site, revision: current.revision, actorId } }, 403);
       }
     }
-    // V126/V132: the change entry rides the save RPC (p_sync_log) in the SAME transaction.
-    // V133: the route's best-effort appendSyncLog runs AFTER a successful save so the RPC's
-    // attributed row (actor/source) wins; a log failure never fails the save.
+    // V126/V132/V133: the entry rides the save RPC in the SAME txn; the route's best-effort append
+    // runs AFTER a successful save (V134: ignore-duplicates) so the RPC's attributed truth row wins.
     const logEntry = computeSyncLogEntry(current?.state as Record<string, unknown> | undefined, next.state as Record<string, unknown>, next.revision);
     if (storage.kind === "supabase") {
       // V132 (Section 181): only the changed kinds go to cafm_save_state_partial (legacy DB
@@ -604,12 +604,12 @@ export async function POST(request: Request) {
       const result = await saveSitePartial(storage, site, current?.revision ?? 0, next.revision, next.state as Record<string, unknown>, logEntry, actorName, source);
       if (!result) {
         log.info(conflictLogLine(site, actorName, current?.revision ?? 0, "unknown"), { site }, request);
+        invalidateStateCache();
         return reply(request, { error: "State changed during save; reload and resolve the conflict." }, 409);
       }
       const saved = z.object({ revision: z.number().int().positive() }).safeParse(result);
       if (!saved.success) throw new Error("Unexpected response from the CAFM database save function.");
-      // One [cafm-save] line per successful write; adopt the revision into the
-      // read-side cache so the next poll needs no full state load.
+      // One [cafm-save] line per write; adopt the confirmed revision into the read-side cache.
       noteSiteSaved(site, next.revision, next.state);
       log.info(saveLogLine(site, actorName, source, current?.revision ?? 0, next.revision, logEntry.changedKinds, logEntry.changedWrIds.length + logEntry.deletedWrIds.length, Buffer.byteLength(text), Date.now() - saveStartedAt), { site }, request);
       appendSyncLog(storage, site, logEntry)
@@ -634,8 +634,9 @@ export async function POST(request: Request) {
     response.headers.set("X-CAFM-Upload-Bytes", String(Buffer.byteLength(text)));
     return response;
   } catch (error) {
-    // V133 (Section 182): the failure line gains site+rpc+ms; lock-busy (55P03 try-lock)
-    // answers a clean 503, a gateway timeout a clean 504 - the save was NOT applied.
+    // V134 (Section 183): ANY failed save invalidates the cache - the next read must come from the DB.
+    invalidateStateCache();
+    // V133 (Section 182): the failure line gains site+rpc+ms; lock-busy -> clean 503, timeout -> clean 504.
     const failStatus = error instanceof Error && "status" in error ? (error as { status?: unknown }).status : undefined;
     const failBody = error instanceof Error && "body" in error ? String((error as { body?: unknown }).body ?? "") : "";
     log.error("Could not persist CAFM state", { site, rpc: "cafm_save_state_partial", ms: Date.now() - requestStartedAt, error: error instanceof Error ? error.message : String(error) }, request);

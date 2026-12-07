@@ -56,9 +56,16 @@ export async function rebaseAfterConflict(args: {
   const merged = mergeUserEdits(current, server, dirtyWrIds, dirtyFields);
   const serverById = new Map(server.workRequests.map((wr) => [wr.WR_ID, wr]));
   const mergedById = new Map(merged.workRequests.map((wr) => [wr.WR_ID, wr]));
+  // V134 (Section 183): ignore UpdatedAt/updatedAt - the server re-stamps on receive,
+  // so a landed edit always differs in the stamp but is equal in content.
+  const stripStamps = (wr: unknown) => {
+    if (!wr || typeof wr !== "object") return wr;
+    const { UpdatedAt, updatedAt, ...rest } = wr as Record<string, unknown>;
+    return rest;
+  };
   let alreadyOnServer = dirtyWrIds.size > 0;
   for (const id of dirtyWrIds) {
-    if (JSON.stringify(mergedById.get(id) ?? null) !== JSON.stringify(serverById.get(id) ?? null)) { alreadyOnServer = false; break; }
+    if (JSON.stringify(stripStamps(mergedById.get(id) ?? null)) !== JSON.stringify(stripStamps(serverById.get(id) ?? null))) { alreadyOnServer = false; break; }
   }
   syncLog("info", `rebased onto revision ${remote.revision}, retrying`, { site, actor: person, from: revision, to: remote.revision, alreadyOnServer, wrs: [...dirtyWrIds] });
   return { revision: remote.revision, server, state: merged, alreadyOnServer };

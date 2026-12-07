@@ -6,8 +6,9 @@
 // POSTs (imports, forceReset, first upload) are still accepted unchanged.
 export type SyncDelta = { workRequests: Record<string, unknown>[]; deletedWrIds: string[]; collections: Record<string, unknown> };
 
-const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
-const records = (value: unknown): Array<Record<string, unknown>> =>
+// V134 (Section 183): exported for ./wr-patches (field-level patch building).
+export const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+export const records = (value: unknown): Array<Record<string, unknown>> =>
   Array.isArray(value) ? value.filter((item): item is Record<string, unknown> => !!item && typeof item === "object") : [];
 
 // Diff of the acknowledged server state (base) against the outgoing local state (next):

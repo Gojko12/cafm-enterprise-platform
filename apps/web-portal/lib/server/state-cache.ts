@@ -61,3 +61,14 @@ export function noteSiteSaved(site: string, revision: number, state: unknown): v
 export function clearStateCache(): void {
   cached = null;
 }
+
+/**
+ * V134 (Section 183) cache purity: after ANY failed save (409/5xx/timeout) the cache
+ * entry must be dropped so the next read re-hydrates from the DB. The cache may only
+ * ever be written from (i) a confirmed DB read and (ii) a save the DB confirmed -
+ * never from an incoming payload and never on a failure - so wiping the cache can
+ * never change what clients see, except removing ghost data.
+ */
+export function invalidateStateCache(): void {
+  cached = null;
+}

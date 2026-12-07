@@ -159,7 +159,11 @@ async function appendSupabaseLog(storage: Extract<Backend, { kind: "supabase" }>
     // V130 (Section 179): return=representation, NOT return=minimal - real PostgREST
     // answers return=minimal upserts with 201 + EMPTY body and response.json() throws
     // "Unexpected end of JSON input" on every log write.
-    headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+    // V134 (Section 183): ignore-duplicates - on the partial-save path the RPC already
+    // inserted the DB-truth row (actor/source + actually-changed wr ids) in the same
+    // transaction, and this route-level fallback must NOT overwrite it; on the legacy
+    // full-save path no row exists yet and this insert still lands.
+    headers: { Prefer: "resolution=ignore-duplicates,return=representation" },
     body: JSON.stringify({
       site_id: site, revision: latest.revision,
       changed_kinds: latest.changedKinds, changed_wr_ids: latest.changedWrIds, deleted_wr_ids: latest.deletedWrIds,
