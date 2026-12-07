@@ -43,7 +43,14 @@ export interface WrPatch {
   append?: Record<string, unknown[]>;
 }
 
-export type PatchDelta = SyncDelta & { wrPatches?: WrPatch[] };
+export type PatchDelta = SyncDelta & {
+  wrPatches?: WrPatch[];
+  // V134.1 (Section 183 hotfix, payload diet part 2): record-shaped collections
+  // (fjNotifications etc.) travel as CHANGED RECORDS ONLY (upsert/append by id),
+  // never the whole collection - a comment push stays KB-scale on sites with 150+
+  // notification records.
+  collectionRecords?: Record<string, Record<string, unknown>[]>;
+};
 
 const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -182,15 +189,45 @@ export function buildWrPatches(base: unknown, next: unknown, dirtyWrIds: Readonl
  * entries ONLY for locally created WRs, plus the unchanged collections/deleted ids.
  * A comment push is therefore exactly one WR patch and KB-scale, no riders.
  */
+/** Record-shaped collection value: an array of records carrying a string `id`. */
+export function isRecordArray(value: unknown): value is Record<string, unknown>[] {
+  return Array.isArray(value) && value.length > 0 && value.every((item) => isRec(item) && typeof item.id === "string");
+}
+
+/** Upsert records into a stored record-array by id (existing order kept, new appended). */
+export function upsertRecordsById(current: unknown, incoming: Record<string, unknown>[]): Record<string, unknown>[] {
+  const out = Array.isArray(current) ? [...current] : [];
+  const byId = new Map(out.filter(isRec).map((item) => [String(item.id), item]));
+  for (const item of incoming) {
+    const id = String(item.id);
+    const existing = byId.get(id);
+    if (existing) out[out.indexOf(existing)] = item;
+    else { out.push(item); byId.set(id, item); }
+  }
+  return out;
+}
+
 export function buildPatchDelta(base: unknown, next: unknown, dirtyWrIds: ReadonlySet<string>): PatchDelta {
   const full = buildSyncDelta(base, next);
   const baseState = base && typeof base === "object" ? base as Record<string, unknown> : null;
   const baseIds = new Set(records(baseState?.workRequests).map((wr) => String(wr.WR_ID)));
+  // Payload diet part 2: record-shaped collections -> only the new/changed records.
+  const collections: Record<string, unknown> = {};
+  const collectionRecords: Record<string, Record<string, unknown>[]> = {};
+  for (const [key, value] of Object.entries(full.collections)) {
+    if (isRecordArray(value)) {
+      const baseItems = Array.isArray(baseState?.[key]) ? (baseState[key] as Record<string, unknown>[]) : [];
+      const baseById = new Map(baseItems.filter(isRec).map((item) => [String(item.id), item]));
+      const changed = value.filter((item) => !same(baseById.get(String(item.id)), item));
+      if (changed.length) collectionRecords[key] = changed;
+    } else collections[key] = value;
+  }
   return {
     workRequests: full.workRequests.filter((wr) => !baseIds.has(String(wr.WR_ID))),
     deletedWrIds: full.deletedWrIds,
-    collections: full.collections,
+    collections,
     wrPatches: buildWrPatches(base, next, dirtyWrIds),
+    collectionRecords,
   };
 }
 
@@ -203,5 +240,8 @@ export function buildPatchDelta(base: unknown, next: unknown, dirtyWrIds: Readon
 export function applyDeltaPatches(state: Record<string, unknown>, delta: PatchDelta, receivedAtMs: number): Record<string, unknown> {
   const patches = [...(delta.wrPatches ?? []), ...records(delta.workRequests).map((wr) => recordToPatch(wr, receivedAtMs))];
   const withPatches = patches.length ? applyWrPatches(state, patches, receivedAtMs) : state;
-  return applySyncDelta(withPatches, { workRequests: [], deletedWrIds: delta.deletedWrIds, collections: delta.collections });
+  const applied = applySyncDelta(withPatches, { workRequests: [], deletedWrIds: delta.deletedWrIds, collections: delta.collections });
+  // Record-shaped collections apply as appends/upserts by id, never wholesale replace.
+  for (const [key, items] of Object.entries(delta.collectionRecords ?? {})) applied[key] = upsertRecordsById(applied[key], items);
+  return applied;
 }

@@ -1,3 +1,5 @@
+import { isListField, unionListField } from "./wr-patches";
+
 type Rec = Record<string, unknown>;
 
 export const recordStamp = (record: Rec): number =>
@@ -14,21 +16,19 @@ function mergeList(local: unknown, remote: unknown, key: string): Rec[] | undefi
   return [...merged.values()];
 }
 
-// V132 (Section 181): photo safety. A dirty local WR must never silently drop
-// server-side changes the local copy does not know about - specifically
-// wr.Attachments (live loss on 06-12: a pushed photo was wiped from the server WR
-// by the other client's merged push). Locked decision: UNION the attachment
-// lists with the server-side attachment winning on id conflicts; every other
-// field of the dirty local WR keeps winning exactly as before.
-function mergeAttachmentsServerWins(local: Rec, server: Rec | undefined): Rec {
-  const localAtt = Array.isArray(local.Attachments) ? local.Attachments : [];
-  const serverAtt = server && Array.isArray(server.Attachments) ? server.Attachments : [];
-  if (!server || serverAtt.length === 0) return local;
-  if (localAtt.length === 0) return { ...local, Attachments: serverAtt };
-  const attId = (a: unknown) => String((a as Rec)?.id ?? JSON.stringify(a));
-  const serverIds = new Set(serverAtt.map(attId));
-  const kept = localAtt.filter((a) => !serverIds.has(attId(a)));
-  return { ...local, Attachments: [...serverAtt, ...kept] };
+// V132 (Section 181) photo safety, widened by V134.1 (Section 183 hotfix): a dirty
+// local WR must never silently drop server-side changes the local copy does not know
+// about. The local record overlays the server one, and EVERY list field (Attachments,
+// Activity, ChecklistResults, QA entries...) is UNIONED by stable id - Attachments keep
+// the server-wins rule on id conflicts (unionListField). Live loss on 06-12: a pushed
+// photo was wiped from the server WR by the other client's merged push.
+function mergeWrServerListsUnion(local: Rec, server: Rec | undefined): Rec {
+  if (!server) return local;
+  const merged: Rec = { ...server, ...local };
+  for (const [field, value] of Object.entries(local)) {
+    if (isListField(field)) merged[field] = unionListField(field, server[field], value);
+  }
+  return merged;
 }
 
 function mergeWorkRequests(local: unknown, remote: unknown, dirtyWrIds?: ReadonlySet<string>): Rec[] | undefined {
@@ -41,7 +41,7 @@ function mergeWorkRequests(local: unknown, remote: unknown, dirtyWrIds?: Readonl
     // A locally created WR that the server does not have yet (e.g. a Fast Job from the BIM or
     // floor-plan viewer) is ALWAYS preserved, and dirty local edits are kept until the
     // POST /api/cafm-state succeeds and clears their dirty IDs.
-    if (!server || dirtyWrIds?.has(id) && recordStamp(item) >= recordStamp(server)) merged.set(id, server ? mergeAttachmentsServerWins(item, server) : item);
+    if (!server || dirtyWrIds?.has(id) && recordStamp(item) >= recordStamp(server)) merged.set(id, server ? mergeWrServerListsUnion(item, server) : item);
   }
   return [...merged.values()];
 }
@@ -61,32 +61,27 @@ export function mergeRemoteState<T extends object>(local: T, remote: unknown, di
   return next as T;
 }
 
+// V134.1 (Section 183 hotfix): V134 merge semantics - this NEVER throws on concurrent
+// changes (the old baseline throws at the former lines 73/85 wedged the 409 rebase into
+// the stuck banner on 07-12 11:50Z). Dirty non-WR fields overlay the server copy; a
+// dirty WR keeps the local edit with ALL list fields unioned server-side (Attachments
+// keep server-wins); the dirty WR is re-pushed as field patches and the server's
+// receive-time LWW is the final arbiter. The stuck banner is reserved for genuine
+// 400/401/403/422 rejections.
 export function mergeUserEdits<T extends { workRequests: { WR_ID: string }[] }>(
-  local: T, remote: T, dirtyIds: ReadonlySet<string>, dirtyFields: ReadonlySet<string>, baseline?: T,
+  local: T, remote: T, dirtyIds: ReadonlySet<string>, dirtyFields: ReadonlySet<string>,
 ): T {
   const next = { ...remote };
   for (const field of dirtyFields) {
     if (field === "workRequests") continue;
-    const key = field as keyof T;
-    if (baseline && JSON.stringify(baseline[key]) !== JSON.stringify(remote[key]) &&
-        JSON.stringify(local[key]) !== JSON.stringify(remote[key])) {
-      throw new Error(`Concurrent changes to ${field} require conflict resolution; local edits are retained.`);
-    }
-    next[key] = local[key];
+    next[field as keyof T] = local[field as keyof T];
   }
   const localById = new Map(local.workRequests.map((wr) => [wr.WR_ID, wr]));
-  const baseById = new Map(baseline?.workRequests.map((wr) => [wr.WR_ID, wr]) ?? []);
   const serverById = new Map(remote.workRequests.map((wr) => [wr.WR_ID, wr]));
   for (const id of dirtyIds) {
     const edited = localById.get(id);
     const server = serverById.get(id);
-    if (baseline && JSON.stringify(baseById.get(id)) !== JSON.stringify(server) &&
-        JSON.stringify(edited) !== JSON.stringify(server)) {
-      throw new Error(`Work request ${id} changed elsewhere; local edits are retained for conflict resolution.`);
-    }
-    // V132 (Section 181): keep the local edit but union Attachments server-wins, so a
-    // photo pushed by another client is never silently dropped by this merge.
-    if (edited) serverById.set(id, mergeAttachmentsServerWins(edited as unknown as Rec, server as Rec | undefined) as typeof edited);
+    if (edited) serverById.set(id, mergeWrServerListsUnion(edited as unknown as Rec, server as Rec | undefined) as typeof edited);
     else serverById.delete(id);
   }
   next.workRequests = [...serverById.values()];

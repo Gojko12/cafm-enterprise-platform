@@ -1323,3 +1323,47 @@ tsc shows only the pre-existing TableColumns TS2307 (mobile code untouched),
 build-cloud ok, CRLF intact. No Supabase write was run;
 scripts/supabase-v134-sync-log-truth.sql is rehearsed and ready to paste AFTER the
 push.
+
+V134.1 (Section 183 post-release hotfix) 409 rebase and client merge hotfix. WEB-
+PORTAL ONLY - mobile stays V49 / cafm-mobile-v49, no SQL, no Supabase change. Live
+evidence 07-12 ~11:50Z: a web push at base 227 got 409, the rebase merge threw
+(state-merge baseline throw, swallowed in conflict-rebase) so revision.current never
+advanced and every retry re-sent at base 227 until the cap -> stuck banner (a DEAF
+browser: the phone comment, proven in the DB at rev 227, never displayed). A second
+push right after push-ok also reused base 227. And one comment push measured 212,678
+bytes because the WHOLE fjNotifications collection (100+ records) rode the delta.
+
+1. REBASE CONVERGENCE: after any 409 the store re-reads (delta in-window else full),
+   merges with the new V134 semantics (item 3), adopts revision + acknowledged +
+   pending base, logs 'rebased onto revision <n>, retrying', and retries at the NEW base -
+   a same-base retry is a bug (rehearsal detector fails the suite on any). A rebase
+   that cannot complete fails LOUD (visible warn naming the stale base) instead of
+   silently looping; the conflict cap stays as the bounded safety valve.
+2. SUCCESS REGISTRATION: the push success handler adopts the returned revision and
+   clears pending atomically before any other push is scheduled; a response-
+   processing throw = UNKNOWN outcome -> next attempt re-reads, detects already-
+   saved, clears pending without duplicating (verified against the real V134 route
+   response shape).
+3. CLIENT MERGE = V134 SEMANTICS (state-merge.ts): the baseline throws are GONE -
+   mergeUserEdits never throws on concurrent changes. Dirty non-WR fields overlay
+   the server copy; a dirty WR keeps the local edit with ALL list fields UNIONED by
+   stable id (Attachments keep server-wins); the dirty WR is re-pushed as field
+   patches and the server receive-time LWW is the final arbiter. The stuck banner
+   is reserved for genuine 400/401/403/422.
+4. PAYLOAD DIET PART 2: record-shaped collections (fjNotifications et al.) travel
+   as collectionRecords - changed records only, upsert/append by id - never the
+   whole collection; the server (applyDeltaPatches) applies appends. Rehearsal on a
+   site with 150 notification records: comment push = 512 bytes (was 212,678),
+   [cafm-save] wrs=1, exactly one record appended in the DB. V126 wire semantics +
+   V130 return=representation unchanged.
+
+Rehearsal (real dev route + mini-PostgREST gateway + embedded PG, full V44..V134
+schema): R23 rebase convergence (409 -> rebased line -> retry at N+1, BOTH comments
+in DB, zero same-base retries), R24 success registration (second push at adopted
+N+1; processing-throw -> already-saved detected, no duplicate POST), R25 merge
+semantics (no throw, unions, overlay), R26 payload diet (512 B, append applied,
+conditional GET/delta unchanged) - ALL 15 PASS. R27 regression: V133 R9-R15 ALL 36
+PASS and V134 R16-R22 ALL 20 PASS unchanged.
+
+Verified: check-code-health passed, tsc clean in web-portal + shared-schema, mobile
+untouched, build-cloud ok, CRLF intact. No Supabase write, no SQL file.

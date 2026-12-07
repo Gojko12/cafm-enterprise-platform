@@ -2805,5 +2805,25 @@ deploy FIRST, then scripts/supabase-v134-sync-log-truth.sql in the Supabase SQL
 editor. Run the battery in a quiet window (no ESA testers active, or Sync Control
 readonly).
 
+
+Post-release fixes (V134.1, web-portal only, mobile stays V49, no SQL):
+
+- 409 rebase convergence + client merge semantics (live wedge 07-12 ~11:50Z):
+  state-merge.ts no longer throws on concurrent same-record/same-field changes -
+  dirty fields overlay the server copy, dirty WRs keep the local edit with ALL list
+  fields UNIONED by stable id (Attachments server-wins), and the dirty WR is re-pushed
+  as field patches with the server receive-time LWW as final arbiter. The 409 rebase
+  (conflict-rebase.ts) adopts the fresh revision + acknowledged + pending base and
+  logs 'rebased onto revision <n>, retrying'; a retry at the same base revision is a bug
+  (rehearsal detector). A rebase that cannot complete fails loud; the conflict cap
+  remains the bounded safety valve, the stuck banner is reserved for 400/401/403/422.
+  Success registration is atomic: the returned revision is adopted and pending
+  cleared before any other push; a response-processing throw means UNKNOWN ->
+  re-read, detect already-saved, clear pending, never duplicate.
+- Payload diet part 2: record-shaped delta collections (fjNotifications etc.) travel
+  as collectionRecords (changed records only, upsert/append by id) instead of whole
+  collections; the route applies them as appends (wr-patches.ts applyDeltaPatches).
+  Rehearsed on a 150-notification site: a comment push is 512 bytes with wrs=1 (live
+  anomaly was 212,678 bytes).
 Versions: PLATFORM_VERSION V133 -> V134, mobile unchanged V49 (sw.js cafm-mobile-
 v49), VERSION-HISTORY entry, this section.

@@ -301,6 +301,7 @@ const deltaPayloadSchema = z.object({
   delta: z.object({
     workRequests: z.array(z.record(z.string(), z.unknown())),
     wrPatches: z.array(wrPatchSchema).optional(),
+    collectionRecords: z.record(z.string(), z.array(z.record(z.string(), z.unknown()))).optional(), // V134.1: changed records only
     deletedWrIds: z.array(z.string().min(1)),
     collections: z.record(z.string(), z.union([z.array(z.unknown()), z.record(z.string(), z.unknown()), z.string(), z.number(), z.boolean()])),
   }),

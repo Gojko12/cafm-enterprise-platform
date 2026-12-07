@@ -117,6 +117,9 @@ export async function applyConflictRebase(args: {
     }
     a.safeStorageSet(a.baseKey, JSON.stringify({ revision: a.revision.current }));
   } catch (rebaseError) {
-    syncLog("warn", "rebase read failed; the next poll re-reads", { site: a.site, error: rebaseError instanceof Error ? rebaseError.message : String(rebaseError) });
+    // V134.1 (Section 183 hotfix): fail LOUD, never silently loop at the old base -
+    // the merge itself can no longer throw (V134 semantics), so this is a re-read
+    // failure; the conflict cap still escalates to the stuck banner as the safety valve.
+    syncLog("warn", `rebase onto a fresh revision FAILED at base ${a.revision.current}; next poll re-reads, no retry at the stale base`, { site: a.site, error: rebaseError instanceof Error ? rebaseError.message : String(rebaseError) });
   }
 }
