@@ -2827,3 +2827,67 @@ Post-release fixes (V134.1, web-portal only, mobile stays V49, no SQL):
   anomaly was 212,678 bytes).
 Versions: PLATFORM_VERSION V133 -> V134, mobile unchanged V49 (sw.js cafm-mobile-
 v49), VERSION-HISTORY entry, this section.
+
+## Section 184: live battery script (test autonomy) + typed work request tables, stage 1 (V135, mobile V49 unchanged)
+
+Why (Gregor's direction, 07-12): (1) TEST AUTONOMY - the manual battery made Gregor
+the test instrument; human-run tests produce half-true results. A repo script now
+runs the battery against the LIVE app through the public API and prints ONE
+evidence block; his job becomes "run one command, paste one block". (2) TYPED
+DATABASE - every record table stored the truth twice (typed columns + data jsonb
+as load-side source of truth), the exact bug class behind the payload-vs-DB drifts.
+Verdict: make everything precise in the database; JSON only where it is genuinely
+the right shape.
+
+1. LIVE BATTERY SCRIPT (scripts/cafm-battery.mjs): public-API-only live instrument
+   (no service key, no Supabase). Modes probe (read-only), battery (tests A-E with
+   its own marked records), clean (deletes only its own records). Ownership marker:
+   cafmBatteryScript="cafm-battery-v135" + Description prefix "SCRIPT TEST" + strict
+   synthetic WR_ID in 2026990000-2026999999 (reserved range above the normal
+   high-watermark: never remapped by the 10-digit ID migration, never collides with
+   real allocations). The battery implements the client rebase loop (on 409 re-read
+   and retry at the fresh base; a same-base retry counter must stay 0). Report =
+   one fenced block per run + two named sync_log SQL placeholders. Config via
+   --url/--site/--token or CAFM_API_BASE_URL/CAFM_SITE_ID/CAFM_SYNC_TOKEN.
+
+2. TYPED-DB STAGE 1 (scripts/supabase-v135-wr-typed.sql, written NOT pasted):
+   work_requests + deleted_work_requests promoted to 105 typed columns (all 45
+   jsonb-only keys typed; jsonb for array/object keys per V55-V58, text/numeric/
+   boolean for scalars). cafm_wr_json/cafm_dwr_json rebuild the wire JSON from typed
+   columns; the cafm_blocks view WR/DWR branches use them; cafm_save_state (4-arg)
+   and cafm_save_state_partial (9-arg, same signature - deploy-order safe) write
+   typed columns only; the V134 sync-log truth WHERE compares to_jsonb(row) minus
+   the shadow. data jsonb renamed to shadow cafm_wr_data_legacy /
+   cafm_dwr_data_legacy (still written each save, dropped next batch). READ PATH
+   RULE: known keys come from typed columns only; the shadow is read solely as an
+   escape hatch for catchall keys outside the known 103-key universe, so post-paste
+   extra fields are never dropped; a pre-commit key guard ABORTS the transaction on
+   any unknown key in stored blobs. NULL-valued keys are stripped by the builders
+   (absent stays absent - the route's zod schemas reject explicit null for optional
+   fields); jsonb canonicalizes key order on output, so the served payload is
+   sha-256 BYTE-IDENTICAL pre/post migration (rehearsed). Backup tables are
+   RLS-blocked with no grants (V49 precedent); anon/authenticated revoked incl.
+   default privileges; service_role gets CRUD on the two live tables only.
+
+3. JSON-STAYS POLICY (LAW): JSON remains BY DESIGN, with a per-kind justification,
+   for: config maps (auditAssurance, featurePermissionOverrides), version
+   counters/watermarks (blueprintHighWatermark, featureMatrixVersion, pmModelVersion,
+   pmsOrderHighWatermark), ephemeral dedupe (mobileMutationIds), object-shaped
+   bimElementLinks. EVERY other kind is scheduled for typed migration in later
+   batches (census order: locations, people/RBAC, PM/scheduling, audits/QA,
+   fjNotifications). Adding a new jsonb-truth kind requires changing this section
+   first.
+
+4. KEEP EVERYTHING: V134.1 rebase/merge semantics, V134 pure-mirror cache + DB-truth
+   sync log, V133 visibility/attribution, V129/V130 rules, V126 wire, mobile V49 wire
+   compatibility (zero client changes in the typing batch; wire byte-identical).
+
+Rehearsal: R28 battery green offline; R29 typing 21/21 (byte-identical sha all kinds,
+0 mismatches, idempotent 2x, 40001 rollback, revoke-repro, sparse OK, key guard,
+typed-truth, passthrough, PostgREST wire == PG view); R30 regression on the
+migrated replica: V133 36/36 + V134 20/20 + V134.1 15/15 + battery green.
+
+Verification after deploy (Gregor's checklist, now mostly ONE command): sidebar
+"Enterprise Edition . V135"; paste the V135 SQL; `node scripts/cafm-battery.mjs
+battery` -> paste the report block + run the two sync_log queries it names. Manual
+remains ONLY the phone UI tests and one Render-dashboard glance if a test fails.

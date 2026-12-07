@@ -1367,3 +1367,66 @@ PASS and V134 R16-R22 ALL 20 PASS unchanged.
 
 Verified: check-code-health passed, tsc clean in web-portal + shared-schema, mobile
 untouched, build-cloud ok, CRLF intact. No Supabase write, no SQL file.
+
+V135 (Section 184) live battery script (test autonomy) + typed-DB stage 1
+(work_requests + deleted_work_requests fully typed). WEB-ONLY + repo script + SQL
+file; mobile stays V49, zero client changes, wire byte-identical.
+
+1. LIVE BATTERY SCRIPT (scripts/cafm-battery.mjs, named repo script, health-check
+   clean, no deps): runs against the LIVE public API (/api/cafm-state) only - no
+   service key, no Supabase. Modes probe / battery / clean, each printing exactly
+   ONE fenced pasteable report block. probe is strictly read-only (revision,
+   per-kind counts, GET latency ms, conditional-GET unchanged vs stale behavior,
+   test-string family search). battery runs tests A-E with its OWN marked records
+   (cafmBatteryScript tag + "SCRIPT TEST" description + strict synthetic WR_ID in
+   2026990000-2026999999, never remapped, never colliding with real allocations):
+   A comment patch push (bytes+ms+rev+re-read verify), B fresh-base second push,
+   C legacy V49 whole-record push (list union, comment survives), D concurrent
+   patch+legacy race (both land, rev +2 exactly, zero list loss), E same-field
+   sequential later-wins + different-fields concurrent both survive; a same-base
+   retry detector (must stay 0) and two named sync_log SQL placeholders in the
+   report. clean deletes exactly its own tagged records via deletedWrIds.
+   Config: --url/--site/--token or CAFM_API_BASE_URL / CAFM_SITE_ID /
+   CAFM_SYNC_TOKEN. Actor headers X-CAFM-Person "CAFM Test Script",
+   X-CAFM-Actor-Id cafm-battery-script, X-CAFM-Client script.
+
+2. TYPED-DB STAGE 1 (scripts/supabase-v135-wr-typed.sql, written NOT pasted,
+   idempotent, ONE transaction, backup tables RLS-blocked V49-style, rollback notes
+   at top, verification queries 9a-9h): all 45 remaining jsonb-only fields of
+   work_requests + deleted_work_requests become typed columns (jsonb for
+   array/object keys per the V55-V58 lesson, text/numeric/boolean for scalars;
+   105 columns total). cafm_wr_json / cafm_dwr_json rebuild the wire JSON from
+   typed columns only; the cafm_blocks view WR/DWR branches use them; both save
+   paths (legacy 4-arg cafm_save_state skip-guards, 9-arg partial upsert + V134
+   truth WHERE via to_jsonb-minus-shadow) write typed columns only. data jsonb is
+   renamed to the shadow cafm_wr_data_legacy / cafm_dwr_data_legacy, still written
+   on every save, dropped in the NEXT batch. Deploy-order safe (same signatures).
+   Read path: known keys from typed columns ONLY; the shadow is read solely as an
+   escape hatch for catchall keys outside the known universe (post-paste extras are
+   never dropped); a pre-commit key guard ABORTS the transaction if any stored blob
+   has unknown keys. Revokes all from anon/authenticated (+ default privileges),
+   grants service_role CRUD on the two live tables only.
+
+3. JSON-STAYS POLICY (law, MASTER_SPEC Section 184): JSON remains BY DESIGN for
+   config maps (auditAssurance, featurePermissionOverrides), version
+   counters/watermarks (blueprintHighWatermark, featureMatrixVersion, pmModelVersion,
+   pmsOrderHighWatermark), ephemeral dedupe (mobileMutationIds) and object-shaped
+   bimElementLinks. Every other kind is scheduled for typed migration in later
+   batches (census order: locations, people/RBAC, PM/scheduling, audits/QA,
+   fjNotifications). Adding a new jsonb-truth kind requires changing Section 184
+   first.
+
+Rehearsal (real dev route + mini-PostgREST gateway + embedded PG, fresh clone of
+the live-shaped v132 replica): R28 battery green offline (probe read-only, A-E PASS,
+clean removes only own records). R29 typing: 21/21 PASS - raw sha-256 of ALL kinds
+byte-identical pre/post migration (jsonb canonicalizes key order; absent keys stay
+absent, nulls stripped), typed-vs-shadow audit 0 mismatches, idempotent 2x, 40001
+rollback intact, revoke-repro (anon/authenticated zero grants after re-run),
+service_role CRUD ok, backups blocked, sparse record OK, key guard fires, typed
+column wins over shadow for known keys, extra-key passthrough works, PostgREST wire
+read 200 with sha == PG view. R30 regression on the migrated replica: V133 R9-R15
+36/36, V134 R16-R22 20/20, V134.1 R23-R27 15/15, battery green.
+
+Verified: check-code-health passed, typecheck clean in web-portal + shared-schema +
+mobile (pre-existing TableColumns note), build-cloud ok, CRLF intact. No push, no
+Supabase write, SQL file only.
