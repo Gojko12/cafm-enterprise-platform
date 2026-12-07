@@ -330,24 +330,34 @@ describe("portal synchronization", () => {
       expect(getKnownRevision("SITE-01" as SiteId)).toBe(2); // failed push must not advance it
     });
 
-    it("uses the full sync when a photo for the same WR is still pending", async () => {
-      const { engine } = await prime();
+    it("V132: rides a pending photo for the same WR inside the delta POST (no full sync)", async () => {
+      const { engine, db } = await prime();
       await engine.saveWorkRequest({ ...original, Description: "x" });
       await engine.queuePhotoUpload("WR-1", "data:image/webp;base64,abc", 2, 1);
-      const fullSpy = vi.spyOn(engine, "syncNow").mockResolvedValue({ synced: 0, failed: 0, pending: 2, lastSyncTime: null });
-      await engine.syncAfterChanges("WR-1");
-      expect(fullSpy).toHaveBeenCalledWith("WR-1");
-      expect(deltaPostCount).toBe(1); // only the prime
+      const fullSpy = vi.spyOn(engine, "syncNow");
+      const status = await engine.syncAfterChanges("WR-1");
+      expect(deltaPostCount).toBe(2); // prime + one delta carrying WR row + photo
+      expect(fullSpy).not.toHaveBeenCalled();
+      const body = lastPost as { delta?: SyncDelta };
+      const wr = body.delta!.workRequests[0] as Record<string, unknown>;
+      expect((wr.Attachments as { dataUrl: string }[])[0].dataUrl).toBe("data:image/webp;base64,abc");
+      expect(status).toMatchObject({ synced: 2, pending: 0 });
+      expect(await db.getAllFromIndex("syncQueue", "by-status", "PENDING")).toHaveLength(0);
+      expect(await db.getAllFromIndex("photoQueue", "by-status", "PENDING")).toHaveLength(0);
     });
 
-    it("uses the full sync when another work request is also queued", async () => {
-      const { engine } = await prime();
+    it("V132: pushes several queued WRs in ONE delta POST (no full sync)", async () => {
+      const { engine, db } = await prime();
       await engine.saveWorkRequest({ ...original, Description: "x" });
       await engine.saveWorkRequest({ ...original, WR_ID: "WR-2", Description: "y" });
-      const fullSpy = vi.spyOn(engine, "syncNow").mockResolvedValue({ synced: 0, failed: 0, pending: 2, lastSyncTime: null });
-      await engine.syncAfterChanges("WR-1");
-      expect(fullSpy).toHaveBeenCalledWith("WR-1");
-      expect(deltaPostCount).toBe(1);
+      const fullSpy = vi.spyOn(engine, "syncNow");
+      const status = await engine.syncAfterChanges("WR-1");
+      expect(deltaPostCount).toBe(2); // prime + one multi-WR delta
+      expect(fullSpy).not.toHaveBeenCalled();
+      const body = lastPost as { delta?: SyncDelta };
+      expect(body.delta!.workRequests).toHaveLength(2);
+      expect(status).toMatchObject({ synced: 2, pending: 0 });
+      expect(await db.getAllFromIndex("syncQueue", "by-status", "PENDING")).toHaveLength(0);
     });
 
     it("keeps the full-path behavior while offline (no delta POST)", async () => {
@@ -487,6 +497,70 @@ describe("portal synchronization", () => {
       expect(fullGetCount).toBe(1);
       const afterFull = await db.get("workRequests", "WR-1");
       expect(afterFull?.Attachments?.[0]?.dataUrl).toBe(photo.dataUrl);
+    });
+  });
+
+  describe("V132 multi-WR delta push with photos in one payload", () => {
+    // V132 (Section 181): the delta fast path now drains ALL queued WR_UPDATE /
+    // WR_ASSIGNMENT items in ONE delta POST (the server deltaPayloadSchema takes the
+    // array and applySyncDelta merges by WR_ID), and pending photos ride inside the WR
+    // rows (Attachments + ChecklistResults photoPaths) instead of forcing the full sync.
+    it("pushes two WRs plus a photo in a single small delta and drains the queue", async () => {
+      const second = { ...original, WR_ID: "WR-2", Description: "Second WR" } as unknown as BaseWorkRequest;
+      state.workRequests = [original, second];
+      const db = await getDB();
+      await db.put("workRequests", original);
+      await db.put("workRequests", second);
+      const engine = new OfflineEngine();
+      engine.configureSync("SITE-01" as SiteId, "TECH-001");
+      await pushWorkRequestDelta("SITE-01" as SiteId, "TECH-001", revision, original as unknown as Record<string, unknown>, ["seed-1"]);
+      expect(getKnownRevision("SITE-01" as SiteId)).toBe(2);
+      const postsBefore = deltaPostCount;
+
+      await engine.saveWorkRequest({ ...original, Description: "Answer A on phone", ChecklistResults: [{ stepId: "step-1", passed: false, value: "", completedAt: "2026-01-02T10:00:00Z" }] });
+      await engine.saveWorkRequest({ ...second, Description: "Answer B on phone" });
+      await engine.queuePhotoUpload("WR-1", "data:image/webp;base64,PHOTO", 2, 1, "step-1");
+
+      const status = await engine.syncAfterChanges("WR-1");
+      expect(deltaPostCount).toBe(postsBefore + 1); // ONE delta POST for everything
+      const body = lastPost as { revision: number; state?: unknown; delta?: SyncDelta };
+      expect(body.delta).toBeDefined();
+      expect(body.state).toBeUndefined();
+      expect(body.delta!.workRequests).toHaveLength(2); // both WRs in the array
+      const wr1 = body.delta!.workRequests.find((w) => w.WR_ID === "WR-1") as Record<string, unknown>;
+      const wr2 = body.delta!.workRequests.find((w) => w.WR_ID === "WR-2") as Record<string, unknown>;
+      expect(wr1.Description).toBe("Answer A on phone");
+      expect(wr2.Description).toBe("Answer B on phone");
+      // the photo rode inside the WR row
+      expect((wr1.Attachments as { dataUrl: string }[])[0].dataUrl).toBe("data:image/webp;base64,PHOTO");
+      expect(((wr1.ChecklistResults as { stepId: string; photoPaths?: string[] }[])[0].photoPaths ?? [])).toContain("data:image/webp;base64,PHOTO");
+      expect(body.delta!.collections.mobileMutationIds).toHaveLength(2);
+      expect(status).toMatchObject({ synced: 3, failed: 0, pending: 0 });
+      expect(await db.getAllFromIndex("syncQueue", "by-status", "PENDING")).toHaveLength(0);
+      expect(await db.getAllFromIndex("photoQueue", "by-status", "PENDING")).toHaveLength(0);
+      // server side (mock applies the delta exactly like the route's applySyncDelta)
+      expect(state.workRequests.find((w) => w.WR_ID === "WR-1")?.Description).toBe("Answer A on phone");
+      expect(state.workRequests.find((w) => w.WR_ID === "WR-2")?.Description).toBe("Answer B on phone");
+      expect((state.workRequests.find((w) => w.WR_ID === "WR-1")?.Attachments ?? [])[0]?.dataUrl).toBe("data:image/webp;base64,PHOTO");
+    });
+
+    it("still skips the fast path when a non-WR mutation is queued (full-sync fallback)", async () => {
+      const db = await getDB();
+      await db.put("workRequests", original);
+      const engine = new OfflineEngine();
+      engine.configureSync("SITE-01" as SiteId, "TECH-001");
+      await pushWorkRequestDelta("SITE-01" as SiteId, "TECH-001", revision, original as unknown as Record<string, unknown>, ["seed-1"]);
+      const postsBefore = deltaPostCount;
+      await engine.saveWorkRequest({ ...original, Description: "WR edit" });
+      await engine.queueMutation("STEP_COMPLETE", {
+        WR_ID: "WR-1", AuditId: "a-1", StepId: "step-1", Action: "PASS",
+        Result: true, TechnicianId: "TECH-001", Timestamp: "2026-01-02T10:00:00Z", ImmutableChecksum: "c",
+      });
+      // tryDeltaPush itself must decline (returns null -> caller does the full sync);
+      // called directly to dodge the known WP-7 tx.store.index shim gap in syncNow.
+      const fast = await (engine as unknown as { tryDeltaPush(): Promise<unknown> }).tryDeltaPush();
+      expect(fast).toBeNull();
+      expect(deltaPostCount).toBe(postsBefore); // no delta push happened
     });
   });
 });

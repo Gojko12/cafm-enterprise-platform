@@ -19,6 +19,8 @@ import type { GovernanceProof } from "./wr-governance-types";
 import { stateRequest, StateRequestError } from "./cafm-state-request";
 import { buildSyncDelta } from "./sync-delta";
 import { PollBackoff, syncLog } from "./sync-log";
+
+import { ConflictBackoff, isConflictError } from "./conflict-backoff";
 import { permanentPushFailure } from "./stuck-change";
 import { appendChangeLog, diffChangeLog } from "./change-log";
 import { StuckChangeAlert } from "@/components/common/StuckChangeAlert";
@@ -27,10 +29,8 @@ import { demoResetEnabled } from "./feature-flags";
 export { stateRequest } from "./cafm-state-request";
 export { useActiveUserPermissions } from "./active-user-permissions";
 export { getEffectiveCraftpersonShift } from "./craftperson-shifts";
-// V116 (Section 165): live-watch mode. While at least one watcher component (WR detail /
-// checklist review / activity timeline / step execution) is mounted, the revision
-// fast-path poll runs every 1000 ms instead of 2500 ms so a technician's mobile answers
-// appear within 1-2 s. Refcounted so overlapping watchers are safe.
+// V116 (Section 165): live-watch mode - while watcher components are mounted the
+// revision fast-path poll runs every 1000 ms instead of 2500 ms. Refcounted.
 let liveWatchCount = 0;
 export function setLiveWatch(active: boolean): void {
   liveWatchCount = Math.max(0, liveWatchCount + (active ? 1 : -1));
@@ -132,6 +132,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
   const pendingActor = useRef<string | null>(null);
   const editVersion = useRef(0);
   const stuckRef = useRef(false);
+  const conflictBackoff = useRef(new ConflictBackoff());
   const pushTimer = useRef<number | null>(null);
   const schedulePush = useRef<(delay?: number) => void>(() => {});
   current.current = data;
@@ -335,8 +336,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
           revision.current = remote.revision;
           knownRevision.current = true;
           if (hasUnsavedUserEditsRef.current || offlineEdits.current) {
-            // Stage C: an `unchanged` answer has no state to normalize; the previous acknowledgment
-            // still matches revision.current, so keep it instead of forcing one full-state upload.
+            // Stage C: an `unchanged` answer keeps the previous acknowledgment.
             acknowledged.current = normalizedRemote ? JSON.stringify(normalizedRemote) : acknowledged.current;
           } else if (normalizedRemote) {
             // Never drop locally created or edited WRs that the server does not have yet.
@@ -355,8 +355,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
         if (snapshot !== current.current) { current.current = snapshot; if (active) setData(snapshot); }
         let outgoing = snapshot;
         let serialized = JSON.stringify(outgoing);
-        // V54 (Section 104): while an unsavable change is stuck, pushes and the 2.5 s
-        // full-state polls pause; only the discard action resumes normal syncing.
+        // V54 (Section 104): while an unsavable change is stuck, pushes and polls pause.
         if (hasUnsavedUserEditsRef.current && !stuckRef.current && serialized !== acknowledged.current) {
           // Merge newer server records before pushing so stale local copies never overwrite them.
           const latest = await stateRequest(site, personRef.current, "GET", undefined, undefined, knownRevision.current ? revision.current : undefined);
@@ -371,8 +370,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
           }
           outgoing = scopeData(migrateWorkRequestIdsTo10Digits(outgoing), site);
           serialized = JSON.stringify(outgoing);
-          // Stage B: push only what changed since the acknowledged server state; fall back to a
-          // full-state upload before the first successful acknowledgment.
+          // Stage B: push only what changed since the acknowledged server state (full upload before the first ack).
           const deltaBase: unknown = acknowledged.current ? JSON.parse(acknowledged.current) : null;
           const result = await stateRequest(site, pendingActor.current ?? personRef.current, "POST",
             deltaBase ? { revision: revision.current, delta: buildSyncDelta(deltaBase, outgoing) } : { revision: revision.current, state: outgoing },
@@ -443,10 +441,19 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
           }
         }
         backoff.reset();
+        conflictBackoff.current.reset();
         if (active) setSyncError(null);
       } catch (error) {
-        if (error instanceof StateRequestError && (error.status === 503 || error.status === 409 && /state (has )?changed/i.test(error.message))) {
-          await new Promise((resolve) => window.setTimeout(resolve, 200));
+        // V132 (Section 181): jittered backoff + retry cap + one log line per conflict;
+        // the fixed 200 ms re-push livelocked two editing clients with no console trace.
+        if (isConflictError(error)) {
+          const delay = conflictBackoff.current.next(revision.current);
+          if (delay === null) {
+            stuckRef.current = true;
+            if (active) { setSyncError(null); setStuckChange("State sync kept conflicting; automatic pushes are paused. Reload from the server or discard the stuck changes."); }
+            return;
+          }
+          await new Promise((resolve) => window.setTimeout(resolve, delay));
           connected.current = false;
           if (active) { setSyncError(null); schedulePush.current(0); }
           return;
@@ -456,10 +463,8 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
         backoff.fail();
         syncLog("warn", "state sync failed", { operation: hasUnsavedUserEditsRef.current ? "push" : "poll", revision: revision.current, error: message + context });
         console.error("CAFM state sync failed", { site, person: personRef.current, actorId: actorIdRef.current, revision: revision.current, operation: hasUnsavedUserEditsRef.current ? "push" : "poll", pendingWorkRequests: [...dirtyWrIdsRef.current], pendingFields: [...dirtyFieldsRef.current], error, details: error instanceof StateRequestError ? error.details : undefined });
-        // V54 (Section 104): a failure that can never succeed on retry (governance,
-        // schema or permission rejection, or a deterministic merge conflict) stops the
-        // push loop and shows the pause banner with the discard action instead of
-        // retrying every poll and silently blocking all later edits.
+        // V54 (Section 104): a permanently rejected push stops the loop and shows the
+        // pause banner with the discard action instead of retrying every poll.
         if (hasUnsavedUserEditsRef.current && !stuckRef.current && permanentPushFailure(error)) {
           stuckRef.current = true;
           if (active) { setSyncError(null); setStuckChange(`${message}${context}`); }
@@ -471,7 +476,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
       }
     }
     void sync();
-    // Debounced immediate push: a local mutation saves ~150ms later instead of waiting for the next poll tick.
+    // Debounced immediate push: a local mutation saves ~150ms later, not on the next poll tick.
     schedulePush.current = (delay = 150) => {
       if (pushTimer.current !== null) window.clearTimeout(pushTimer.current);
       pushTimer.current = window.setTimeout(() => {
@@ -481,9 +486,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
       }, delay);
     };
     const run = () => { if (document.visibilityState === "visible") void sync(); };
-    // V116 (Section 165): same cheap revision fast-path GET, just re-scheduled at 1000 ms
-    // while live-watch is active; V119 (Section 168): backoff + jitter on failures so a
-    // struggling backend is not hammered by a herd of full-state reads.
+    // V116/V119: fast-path GET re-scheduled at 1000 ms in live-watch; jittered backoff on failures.
     const backoff = new PollBackoff();
     let pollTimer: number | null = null;
     const schedulePoll = () => { pollTimer = window.setTimeout(() => { run(); schedulePoll(); }, backoff.delay(liveWatchCount > 0)); };
@@ -500,10 +503,8 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
     };
   }, [ready, site, pendingKey, baseKey]);
 
-  // V54 (Section 104): revert this device to the last saved server state after an
-  // unsavable change paused saving. revision 0 + unknown revision forces the next
-  // GET to return the full server state, which replaces the local (stuck) world
-  // record by record instead of merging the abandoned records back in.
+  // V54 (Section 104): revert to the last saved server state after an unsavable
+  // change paused saving (revision 0 forces the next GET to be a full state).
   const discardStuckChanges = () => {
     stuckRef.current = false;
     dirtyWrIdsRef.current.clear();

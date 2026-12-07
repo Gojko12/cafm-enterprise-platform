@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { allowDemoReset, authorizeSyncRequest } from "@/lib/server-auth";
 import { open, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
-import { loadSupabaseRaw, persistenceError, replaceDatabase, resolveBackend, supabaseRequest, supabaseRequestWithRetry, type Backend } from "@/lib/server/database";
+import { loadSupabaseRaw, persistenceError, replaceDatabase, resolveBackend, supabaseRequest, type Backend } from "@/lib/server/database";
+
+import { saveSitePartial } from "@/lib/server/partial-save";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 // Bypass Next's optimized barrel cache, which can retain an outdated export table.
@@ -582,19 +584,21 @@ export async function POST(request: Request) {
     }
     database.sites[site] = next;
     // V126 (Section 175): append the per-revision change entry to the sync log
-    // (best-effort; a log failure never fails the save).
-    appendSyncLog(storage, site, computeSyncLogEntry(current?.state as Record<string, unknown> | undefined, next.state as Record<string, unknown>, next.revision))
+    // (best-effort; a log failure never fails the save). V132 (Section 181): the same
+    // entry also rides the save RPC (p_sync_log) so the row lands in the SAME
+    // transaction as the block writes.
+    const logEntry = computeSyncLogEntry(current?.state as Record<string, unknown> | undefined, next.state as Record<string, unknown>, next.revision);
+    appendSyncLog(storage, site, logEntry)
       .catch((error) => log.warn("Could not append sync change log", { site, revision: next.revision, error: error instanceof Error ? error.message : String(error) }, request));
     if (storage.kind === "supabase") {
-      // Atomic per-site save inside Postgres (cafm_save_state): revision check,
-      // block replacement and revision bump happen in one transaction.
-      // V113 (Section 162): one bounded retry on gateway blips (502/503/504) -
-      // double-apply safe because the atomic revision-checked rpc returns the
-      // conflict if the first attempt already committed.
-      const result = await supabaseRequestWithRetry(storage, "/rpc/cafm_save_state", {
-        method: "POST",
-        body: JSON.stringify({ p_site_id: site, p_expected_revision: current?.revision ?? 0, p_new_revision: next.revision, p_blocks: next.state }),
-      });
+      // V132 (Section 181): per-collection save split - only the changed kinds are sent
+      // (cafm_save_state_partial); on a legacy DB (RPC not pasted yet) saveSitePartial
+      // falls back to the classic full-state cafm_save_state. Either way the save is one
+      // Postgres transaction: revision check, block writes, revision bump. V113 (Section
+      // 162): one bounded retry on gateway blips (502/503/504) stays inside
+      // supabaseRequestWithRetry - double-apply safe because the atomic revision-checked
+      // rpc returns the conflict if the first attempt already committed.
+      const result = await saveSitePartial(storage, site, current?.revision ?? 0, next.revision, next.state as Record<string, unknown>, logEntry);
       if (!result) return reply(request, { error: "State changed during save; reload and resolve the conflict." }, 409);
       const saved = z.object({ revision: z.number().int().positive() }).safeParse(result);
       if (!saved.success) throw new Error("Unexpected response from the CAFM database save function.");

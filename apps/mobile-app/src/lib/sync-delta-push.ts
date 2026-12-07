@@ -32,29 +32,34 @@ export function getKnownRevision(site: SiteId): number | undefined {
   return knownRevisions.get(site);
 }
 
-// V116 (Section 165): single-WR delta fast path. POSTs { revision, delta } carrying only
-// the changed work request plus the mobileMutationIds bookkeeping, so a checklist answer
+// V116 (Section 165): delta fast path. POSTs { revision, delta } carrying only the
+// changed work requests plus the mobileMutationIds bookkeeping, so a checklist answer
 // on the phone uploads a few KB instead of the full ~3 MB site state. The server pipeline
 // is untouched (Stage B delta resolution, revision check, cafm_save_state). Any failure
 // (409 stale revision, network, validation) throws - the caller falls back to the full
 // sync, and nothing is marked synced until the server answers.
+// V132 (Section 181): accepts MULTIPLE work requests in one push (wrs array) - the server
+// deltaPayloadSchema already takes an array and applySyncDelta merges each record by WR_ID.
+
 export async function pushWorkRequestDelta(
   site: SiteId, person: string, revision: number,
-  wr: Record<string, unknown>, mutationIds: string[], signal?: AbortSignal,
+  wr: Record<string, unknown> | Record<string, unknown>[], mutationIds: string[], signal?: AbortSignal,
 ): Promise<number> {
-  // V117 (Section 166): a 409 reply carries the server's current revision - retry once
+  const wrs = (Array.isArray(wr) ? wr : [wr]).filter((item) => !!item && typeof item === "object");
+  // V117 (Section 166): a 409 reply carries the server current revision - retry once
   // with it instead of falling back to a full sync (which is exactly what stalls on a
   // loaded backend). Any other failure still throws so the caller does the full sync.
   const body: { revision: number; delta: { workRequests: Record<string, unknown>[]; deletedWrIds: string[]; collections: Record<string, unknown> } } = {
     revision,
-    delta: { workRequests: [wr], deletedWrIds: [], collections: { mobileMutationIds: mutationIds } },
+    delta: { workRequests: wrs, deletedWrIds: [], collections: { mobileMutationIds: mutationIds } },
   };
   const started = Date.now();
+  const wrIds = wrs.map((item) => String(item.WR_ID));
   for (let attempt = 0; ; attempt++) {
     try {
       const saved = await request(site, person, "POST", body, signal);
       knownRevisions.set(site, saved.revision);
-      syncLog("info", "delta push ok", { site, wr: wr.WR_ID, from: body.revision, to: saved.revision, bytes: JSON.stringify(body).length, ms: Date.now() - started });
+      syncLog("info", "delta push ok", { site, wrs: wrIds, from: body.revision, to: saved.revision, bytes: JSON.stringify(body).length, ms: Date.now() - started });
       return saved.revision;
     } catch (error) {
       if (attempt === 0 && error instanceof SyncRequestError && error.status === 409) {
@@ -65,7 +70,7 @@ export async function pushWorkRequestDelta(
           continue;
         }
       }
-      syncLog("warn", "delta push failed", { site, wr: wr.WR_ID, revision: body.revision, ms: Date.now() - started, error: error instanceof Error ? error.message : String(error) });
+      syncLog("warn", "delta push failed", { site, wrs: wrIds, revision: body.revision, ms: Date.now() - started, error: error instanceof Error ? error.message : String(error) });
       throw error;
     }
   }

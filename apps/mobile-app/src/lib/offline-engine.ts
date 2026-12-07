@@ -435,53 +435,92 @@ export class OfflineEngine {
   }
 
   async syncAfterChanges(workRequestId?: string): Promise<SyncStatus> {
-    // V116 (Section 165): an online single-WR answer push goes through the delta fast
-    // path (a few KB instead of the full ~3 MB state). Any failure - or any condition
-    // not met - falls back to the full sync below; the queue stays PENDING until the
-    // server confirms, so there is no data loss and no double-apply.
-    if (workRequestId && !this.syncInProgress) {
+    // V116 (Section 165) + V132 (Section 181): an online answer push goes through the delta
+    // fast path (a few KB instead of the full ~3 MB state) - now covering several queued
+    // WRs and their photos in ONE push. Any failure - or any condition not met - falls
+    // back to the full sync below; the queue stays PENDING until the server confirms.
+    if (!this.syncInProgress) {
       try {
-        const fast = await this.tryDeltaPush(workRequestId);
+        const fast = await this.tryDeltaPush();
         if (fast) return fast;
       } catch (error) {
-        syncLog("warn", "delta fast path failed, falling back to full sync", { wr: workRequestId, error: error instanceof Error ? error.message : String(error) });
+        syncLog("warn", "delta fast path failed, falling back to full sync", { error: error instanceof Error ? error.message : String(error) });
       }
     }
     return this.syncNow(workRequestId);
   }
 
-  // V116 (Section 165): returns a completed SyncStatus when the delta push succeeded,
-  // null when the fast path does not apply (offline, unknown revision, anything else
-  // queued, photos for this WR), and throws on any server/network error (caller falls
-  // back to the full sync).
-  private async tryDeltaPush(workRequestId: string): Promise<SyncStatus | null> {
-    const skip = (reason: string) => { syncLog("debug", "delta fast path skipped", { wr: workRequestId, reason }); return null; };
+  // V116 (Section 165) + V132 (Section 181): returns a completed SyncStatus when the delta
+  // push succeeded, null when the fast path does not apply (offline, non-WR mutation
+  // queued, photo for a WR without a queued mutation), and throws on any server/network
+  // error (caller falls back to the full sync). V132 widening: (a) pending photos ride
+  // INSIDE the WR rows (Attachments + ChecklistResults photoPaths, built exactly like the
+  // full path) - the WR row already carries wr.Attachments; (b) ALL queued WR_UPDATE /
+  // WR_ASSIGNMENT items go in ONE delta push, grouped by WR_ID with the latest payload
+  // per WR (the server deltaPayloadSchema takes the array; applySyncDelta merges by WR_ID).
+  private async tryDeltaPush(): Promise<SyncStatus | null> {
+    const skip = (reason: string) => { syncLog("debug", "delta fast path skipped", { reason }); return null; };
     if (this.simulatedOffline || !this.isOnline || (typeof navigator !== "undefined" && !navigator.onLine)) return skip("offline");
     // V117 (Section 166): a missing stored revision is fine - POST with 0; the 409 reply
-    // carries the server's current revision and pushWorkRequestDelta retries with it, so
+    // carries the server current revision and pushWorkRequestDelta retries with it, so
     // no full ~3 MB GET is needed to bootstrap the fast path after an update.
     const revision = getKnownRevision(this.site) ?? 0;
     const db = await getDB();
     await this.ensureKnownRevisions(db);
     const pending = await db.getAllFromIndex("syncQueue", "by-status", "PENDING");
     const photos = await db.getAllFromIndex("photoQueue", "by-status", "PENDING");
-    const forWr = pending.filter((item) => item.Payload && typeof item.Payload.WR_ID === "string" && item.Payload.WR_ID === workRequestId);
-    if (forWr.length === 0) return skip("no pending items for this WR");
-    if (pending.some((item) => !item.Payload || item.Payload.WR_ID !== workRequestId)) return skip("other WRs also queued");
+    if (pending.length === 0) return skip("no pending mutations");
     if (pending.some((item) => item.MutationType !== "WR_UPDATE" && item.MutationType !== "WR_ASSIGNMENT")) return skip("non-WR mutation queued");
-    if (photos.some((item) => item.WR_ID === workRequestId)) return skip("photos pending for this WR");
-    const latest = forWr.slice().sort((a, b) => a.CreatedAt.localeCompare(b.CreatedAt) || a.QueueId.localeCompare(b.QueueId)).at(-1)!;
-    await pushWorkRequestDelta(this.site, this.person, revision, latest.Payload as Record<string, unknown>, [latest.QueueId]);
-    syncLog("info", "delta fast path applied, queue marked synced", { wr: workRequestId, items: forWr.length });
-    // Same bookkeeping as the full path: mark the queue item SYNCED and stamp lastSyncTime.
+    if (pending.some((item) => !item.Payload || typeof item.Payload.WR_ID !== "string")) return skip("mutation without WR_ID");
+    const byWr = new Map<string, typeof pending>();
+    for (const item of pending) {
+      const id = String(item.Payload.WR_ID);
+      byWr.set(id, [...(byWr.get(id) ?? []), item]);
+    }
+    // Photos may only ride along for WRs that have a queued mutation: the payload is a
+    // full WR snapshot, and a photo-only WR would need the 3-way merge the delta cannot
+    // express - that case keeps the full-sync fallback.
+    if (photos.some((item) => !byWr.has(String(item.WR_ID)))) return skip("photo pending for a WR without a queued mutation");
+    const photosByWr = new Map<string, typeof photos>();
+    for (const photo of photos) {
+      const id = String(photo.WR_ID);
+      photosByWr.set(id, [...(photosByWr.get(id) ?? []), photo]);
+    }
+    const wrs = [...byWr.entries()].map(([wrId, group]) => {
+      group.sort((a, b) => a.CreatedAt.localeCompare(b.CreatedAt) || a.QueueId.localeCompare(b.QueueId));
+      const latest = group[group.length - 1];
+      const payload = { ...(latest.Payload as Record<string, unknown>) };
+      const wrPhotos = photosByWr.get(wrId) ?? [];
+      if (wrPhotos.length) {
+        payload.Attachments = [...(Array.isArray(payload.Attachments) ? payload.Attachments : []), ...wrPhotos.map((photo) => ({
+          id: photo.QueueId, name: photo.StepId ? `Step ${photo.StepId} photo` : "Mobile photo",
+          type: "image", dataUrl: photo.CompressedDataUrl,
+        }))];
+        const byStep = new Map<string, string[]>();
+        for (const photo of wrPhotos) if (photo.StepId) byStep.set(photo.StepId, [...(byStep.get(photo.StepId) ?? []), photo.CompressedDataUrl]);
+        if (byStep.size) {
+          payload.ChecklistResults = (Array.isArray(payload.ChecklistResults) ? payload.ChecklistResults : []).map((result) => {
+            const stepId = result && typeof result === "object" ? String((result as Record<string, unknown>).stepId ?? "") : "";
+            const paths = byStep.get(stepId);
+            if (!paths) return result;
+            const existing = Array.isArray((result as Record<string, unknown>).photoPaths) ? (result as Record<string, unknown>).photoPaths as unknown[] : [];
+            return { ...(result as Record<string, unknown>), photoPaths: [...existing, ...paths] };
+          });
+        }
+      }
+      return payload;
+    });
+    const mutationIds = pending.map((item) => item.QueueId);
+    await pushWorkRequestDelta(this.site, this.person, revision, wrs, mutationIds);
+    syncLog("info", "delta fast path applied, queue marked synced", { wrs: [...byWr.keys()], items: pending.length, photos: photos.length });
+    // Same bookkeeping as the full path: mark the queue items and photos SYNCED and stamp lastSyncTime.
     const syncedAt = new Date().toISOString();
-    const tx = db.transaction(["syncQueue", "syncMetadata"], "readwrite");
-    // All same-WR items are superseded by the latest payload - mark them SYNCED exactly
-    // like coalescePendingWorkRequestUpdates does on the full path.
-    for (const item of forWr) await tx.objectStore("syncQueue").put({ ...item, SyncStatus: "SYNCED", SyncedAt: syncedAt });
+    const tx = db.transaction(["syncQueue", "photoQueue", "syncMetadata"], "readwrite");
+    for (const item of pending) await tx.objectStore("syncQueue").put({ ...item, SyncStatus: "SYNCED", SyncedAt: syncedAt });
+    for (const photo of photos) await tx.objectStore("photoQueue").put({ ...photo, SyncStatus: "SYNCED", SyncedAt: syncedAt });
     await tx.objectStore("syncMetadata").put({ key: "lastSyncTime", value: syncedAt, updatedAt: syncedAt });
     await tx.done;
-    return { synced: forWr.length, failed: 0, pending: pending.length - forWr.length + photos.length, lastSyncTime: syncedAt };
+    return { synced: pending.length + photos.length, failed: 0, pending: 0, lastSyncTime: syncedAt };
   }
 
   isOnlineNow(): boolean {

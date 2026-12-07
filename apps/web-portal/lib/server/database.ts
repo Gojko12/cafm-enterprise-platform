@@ -72,7 +72,10 @@ export async function supabaseRequest(storage: SupabaseBackend, query: string, i
   });
   if (!response.ok) {
     if (response.status === 409) return null;
-    if (response.status === 404) throw new Error("V44 CAFM database objects are missing; run scripts/supabase-v44-blocks.sql once in the Supabase SQL editor.");
+    // V132 (Section 181): the status rides along so callers can tell "function not
+    // found yet" (PostgREST 404/PGRST202 on an unpasted RPC argument) apart from other
+    // failures; the message and every other rule (409 -> null, 413, rooms_pkey) are unchanged.
+    if (response.status === 404) throw Object.assign(new Error("V44 CAFM database objects are missing; run scripts/supabase-v44-blocks.sql once in the Supabase SQL editor."), { status: 404 });
     const body = await response.text();
     // SQLSTATE 40001 from cafm_save_state surfaces as a conflict, whatever HTTP status the gateway picked.
     if (body.includes("State has changed; reload and resolve the conflict.")) return null;

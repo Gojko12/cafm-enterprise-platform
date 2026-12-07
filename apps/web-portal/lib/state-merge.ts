@@ -14,6 +14,23 @@ function mergeList(local: unknown, remote: unknown, key: string): Rec[] | undefi
   return [...merged.values()];
 }
 
+// V132 (Section 181): photo safety. A dirty local WR must never silently drop
+// server-side changes the local copy does not know about - specifically
+// wr.Attachments (live loss on 06-12: a pushed photo was wiped from the server WR
+// by the other client's merged push). Locked decision: UNION the attachment
+// lists with the server-side attachment winning on id conflicts; every other
+// field of the dirty local WR keeps winning exactly as before.
+function mergeAttachmentsServerWins(local: Rec, server: Rec | undefined): Rec {
+  const localAtt = Array.isArray(local.Attachments) ? local.Attachments : [];
+  const serverAtt = server && Array.isArray(server.Attachments) ? server.Attachments : [];
+  if (!server || serverAtt.length === 0) return local;
+  if (localAtt.length === 0) return { ...local, Attachments: serverAtt };
+  const attId = (a: unknown) => String((a as Rec)?.id ?? JSON.stringify(a));
+  const serverIds = new Set(serverAtt.map(attId));
+  const kept = localAtt.filter((a) => !serverIds.has(attId(a)));
+  return { ...local, Attachments: [...serverAtt, ...kept] };
+}
+
 function mergeWorkRequests(local: unknown, remote: unknown, dirtyWrIds?: ReadonlySet<string>): Rec[] | undefined {
   if (!Array.isArray(local) && !Array.isArray(remote)) return undefined;
   const merged = new Map<string, Rec>();
@@ -24,7 +41,7 @@ function mergeWorkRequests(local: unknown, remote: unknown, dirtyWrIds?: Readonl
     // A locally created WR that the server does not have yet (e.g. a Fast Job from the BIM or
     // floor-plan viewer) is ALWAYS preserved, and dirty local edits are kept until the
     // POST /api/cafm-state succeeds and clears their dirty IDs.
-    if (!server || dirtyWrIds?.has(id) && recordStamp(item) >= recordStamp(server)) merged.set(id, item);
+    if (!server || dirtyWrIds?.has(id) && recordStamp(item) >= recordStamp(server)) merged.set(id, server ? mergeAttachmentsServerWins(item, server) : item);
   }
   return [...merged.values()];
 }
@@ -67,7 +84,9 @@ export function mergeUserEdits<T extends { workRequests: { WR_ID: string }[] }>(
         JSON.stringify(edited) !== JSON.stringify(server)) {
       throw new Error(`Work request ${id} changed elsewhere; local edits are retained for conflict resolution.`);
     }
-    if (edited) serverById.set(id, edited);
+    // V132 (Section 181): keep the local edit but union Attachments server-wins, so a
+    // photo pushed by another client is never silently dropped by this merge.
+    if (edited) serverById.set(id, mergeAttachmentsServerWins(edited as unknown as Rec, server as Rec | undefined) as typeof edited);
     else serverById.delete(id);
   }
   next.workRequests = [...serverById.values()];

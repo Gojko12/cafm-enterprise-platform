@@ -2547,3 +2547,74 @@ build-cloud ok, CRLF intact. No Supabase SQL needed.
 
 Versions: PLATFORM_VERSION V130 -> V131, mobile V46 -> V47 (sw.js cache
 cafm-mobile-v47), VERSION-HISTORY entry, this section.
+
+## Section 181: sync performance and conflict safety (V132, mobile V48)
+
+Why (live 06-12, UTC): every save POSTed the full ~3 MB site state through
+/rpc/cafm_save_state - phone delta pushes of 11 KB took 26-37 s, a web comment push
+ran ~50 s then 500 (Supabase 520), 55P03 lock timeouts and gateway 504s came from
+concurrent full-state saves; the 409 path waited a fixed 200 ms with no jitter/cap/
+log line (livelock storms); mergeUserEdits could silently drop a server-side photo;
+and the mobile delta fast path fell back to the full sync for photos or a 2nd WR.
+
+1. SERVER per-collection save split. The route computes the stored-vs-next diff (the
+   sync-log entry it already builds) and lib/server/partial-save.ts POSTs
+   /rpc/cafm_save_state_partial with only the changed kinds. workRequests - the huge
+   kind (~2 MB) - goes as p_wr_rows / p_wr_deleted: per-row upsert by (site_id,
+   wr_id) with the replaced row's seq preserved, so one comment save moves a few KB.
+   The RPC (scripts/supabase-v132-partial-save.sql, REHEARSED OFFLINE on embedded PG
+   with the full V44..V127 chain - applied twice, 12/12 PASS, service_role-only
+   EXECUTE; Gregor pastes it AFTER the V132 push) takes the advisory lock, carries
+   over every stored kind absent from p_blocks, inserts the cafm_sync_log row in the
+   SAME transaction (ON CONFLICT DO NOTHING + prune to 200), delegates to the
+   UNCHANGED 4-arg cafm_save_state (revision check + per-kind skip-unchanged guards)
+   and then applies the WR rows - one transaction end to end. Deploy-safe in both
+   directions: on a legacy DB PostgREST answers the unknown args with 404/PGRST202
+   and the route falls back to the classic full-state cafm_save_state (rehearsed).
+   The V129/V130 supabaseRequest rules are untouched (409->null is a failure,
+   return=representation upserts); only a status marker was added to its 404 error.
+   Rehearsal R1: one comment save -> RPC body 5.5-10 KB instead of 3.1 MB, p_blocks
+   empty + 1 wr row, revision +1, sync_log row in the table.
+2. WEB conflict safety. lib/conflict-backoff.ts: on 503 / 409 "state changed" the
+   store waits min(10 s, 500 ms * 2^n) * (0.5 + random) - jittered exponential
+   backoff - logs ONE [cafm-sync] line per conflict (attempt + delayMs + revision),
+   and after 8 attempts escalates to the existing stuck banner instead of fighting
+   forever. Rehearsal R2: delay shape + cap unit-verified; two clients racing the
+   real route converge (loser gets 409 -> backoff -> reload -> retry), both edits
+   land, no livelock.
+3. MOBILE delta widening. tryDeltaPush now sends ALL queued WR_UPDATE/WR_ASSIGNMENT
+   items in ONE delta POST (the server deltaPayloadSchema takes the array and
+   applySyncDelta merges by WR_ID), and pending photos ride inside the WR rows
+   (Attachments + ChecklistResults photoPaths, built exactly like the full path).
+   Photo-only WRs (no queued mutation for that WR) and non-WR mutations (audit
+   findings, inspections) keep the full-sync fallback. Locked by regression tests in
+   portal-sync.test.ts. Rehearsal R4: two WRs + one photo -> a single ~16-19 KB POST,
+   queue drained, mutation ids stored server-side.
+4. MERGE photo-safety - LOCKED DECISION: in the auto-heal merge a dirty local WR
+   still wins the record (unchanged semantics), but wr.Attachments are UNIONED with
+   the server-side attachment winning on id conflicts (mergeAttachmentsServerWins in
+   lib/state-merge.ts, applied in BOTH mergeWorkRequests and mergeUserEdits). A
+   dirty WR can therefore never silently drop server-side changes it does not know
+   about - specifically photos. Rehearsal R3: A pushes an attachment; B merges from a
+   pre-attachment base with a dirty comment; the merged WR carries both and the
+   attachment survives on the server after B's push.
+
+Rehearsal summary (local dev server + mini-PostgREST gateway over embedded PG with
+the exact V44..V132 schema, surgery backup seeded): R1 PASS (changed-kinds-only
+writes captured in the gateway log), R1b PASS (legacy 404 fallback), R2 PASS, R3
+PASS, R4 PASS, R5 PASS (oversized kind -> complete=false -> full-state GET; oversized
+RPC rejected atomically, 413 Stage-B message byte-identical), R6 PASS (504 blip:
+one bounded retry, exactly one sync_log row; committed-then-504: 409, no double
+apply), R7 PASS (409-null on the log upsert -> memory mode, recovers), R8 PASS (all
+upserts return=representation). SQL rehearsal: 12/12 PASS (idempotent double apply,
+partial semantics, conflict rollback incl. the log row, ACL).
+
+Verification after Gregor deploys (his checklist): sidebar V132, phone V48; comment
+save phone->web and web->phone in <= 5 s; sync_log count/max climbs with every save
+and Sync Control Apply returns no error; two devices editing the same WR: banner or
+merge, never a war; a photo added by one device survives the other's edit. Paste
+order: push + Render deploy FIRST, then scripts/supabase-v132-partial-save.sql in the
+Supabase SQL editor (until pasted, the route uses the full-save fallback).
+
+Versions: PLATFORM_VERSION V131 -> V132, mobile V47 -> V48 (sw.js cafm-mobile-v48),
+VERSION-HISTORY entry, this section.

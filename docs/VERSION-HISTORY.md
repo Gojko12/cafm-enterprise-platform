@@ -1087,3 +1087,60 @@ Verified: check-code-health passed, tsc clean in shared-schema + web-portal,
 mobile type-check shows only the pre-existing TableColumns TS2307, vitest 13
 passed / 12 pre-existing WP-7 failed (the V131 test passes), build-cloud ok,
 CRLF intact. No Supabase SQL needed. Mobile V46 -> V47 (sw.js cafm-mobile-v47).
+
+V132 (Section 181) sync performance and conflict safety. Live evidence 06-12 (UTC):
+every save rewrote the full ~3 MB state through /rpc/cafm_save_state (phone delta
+pushes of 11 KB took 26-37 s; a web comment push ran ~50 s then 500 on a Supabase
+520; 55P03 lock timeouts and gateway 504s from concurrent full-state saves); the
+409 conflict path in cafm-store waited a FIXED 200 ms and re-pushed with no jitter,
+cap or console line (livelock storms 22:07-22:31); mergeUserEdits auto-heal could
+silently drop a server-side photo attachment; and the mobile delta fast path fell
+back to the full sync for photos or a second WR.
+
+1. SERVER per-collection save split: the route diffs stored vs next state (the sync
+log diff) and lib/server/partial-save.ts POSTs /rpc/cafm_save_state_partial with
+only the changed kinds; workRequests goes as p_wr_rows/p_wr_deleted (per-row upsert
+by (site_id, wr_id), seq preserved) instead of the ~2 MB array. The new RPC
+(scripts/supabase-v132-partial-save.sql - REHEARSED OFFLINE on embedded PG with the
+full V44..V127 chain, applied twice, 12/12 PASS; NOT pasted, Gregor pastes after the
+push) merges stored kinds, appends the cafm_sync_log row in the SAME transaction
+(ON CONFLICT DO NOTHING + prune 200), delegates to the UNCHANGED 4-arg
+cafm_save_state (revision guard + advisory lock + per-kind skip-unchanged), then
+applies the WR rows - all atomic. Deploy-safe both ways: unknown-arg 404 on a legacy
+DB falls back to the classic full save (rehearsed: R1b). V129/V130 supabaseRequest
+rules untouched (409-null-is-failure, return=representation); only a status marker
+was added to the 404 error. Rehearsal R1: one comment save -> rpc body 5.5-10 KB
+(was 3.1 MB), p_blocks empty + 1 wr row, revision +1, sync_log row present.
+2. WEB conflict safety (lib/conflict-backoff.ts + cafm-store.tsx): jittered
+   exponential backoff 500 ms * 2^n +/- 50% capped at 10 s, retry cap 8 then the
+   existing stuck banner escalates, and ONE [cafm-sync] console line per conflict
+   (attempt + delayMs). Rehearsal R2: delay shape/cap verified; two simulated
+   clients racing the real route converge (one 409 -> backoff -> reload -> retry),
+   both edits land, no livelock.
+3. MOBILE delta widening (offline-engine.tryDeltaPush + sync-delta-push): all queued
+   WR_UPDATE/WR_ASSIGNMENT items go in ONE delta POST (server deltaPayloadSchema
+   already takes the array, applySyncDelta merges by WR_ID), and pending photos ride
+   inside the WR rows (Attachments + ChecklistResults photoPaths, same shape as the
+   full path). Photo-only WRs and non-WR mutations keep the full-sync fallback.
+   Regression tests in portal-sync.test.ts (multi-WR+photo one-payload push, fallback
+   skip) pass; the two obsolete V116 "full sync when photo/other WR queued" tests
+   were rewritten to the new behavior. Rehearsal R4: two WRs + photo -> one 16-19 KB
+   POST, queue drained, mutation ids stored.
+4. MERGE photo-safety (lib/state-merge.ts): LOCKED DECISION - a dirty local WR keeps
+   winning the auto-heal merge, but Attachments are UNIONED server-wins (server-side
+   attachment wins on id conflicts); used in both mergeWorkRequests and mergeUserEdits.
+   Rehearsal R3: client A pushes an attachment, client B merges from a pre-attachment
+   base with a dirty comment -> merged WR carries BOTH, and the attachment survives
+   on the server after B's push.
+R5: oversized kind (>64 KB) -> buildStateDelta complete=false -> route serves the
+full state (client full-GET fallback); oversized RPC still rejected atomically with
+the unchanged 413 Stage-B message. R6: gateway 504 blip -> one bounded retry, save
+ok, exactly one sync_log row; committed-then-504 -> 409 to the client, no double
+apply. R7: 409-null on the sync_log upsert -> loud error + syncLogMode=memory,
+recovers to supabase on the next good write. R8: every upsert POST still carries
+return=representation (V130 empty-201 rule intact).
+Verified: check-code-health passed, tsc clean in shared-schema + web-portal, mobile
+type-check shows only the pre-existing TableColumns TS2307, vitest 15 passed / 12
+pre-existing WP-7 failed, build-cloud ok (mobile bundle V48 + cafm-mobile-v48),
+CRLF intact. No Supabase write was run; scripts/supabase-v132-partial-save.sql is
+rehearsed and ready for Gregor to paste AFTER the push.
