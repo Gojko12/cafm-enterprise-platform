@@ -39,7 +39,9 @@ export async function stateRequest(site: SiteId, person: string, method: "GET" |
   if (!response.ok) {
     const body = result && typeof result === "object" ? result as Record<string, unknown> : {};
     const message = typeof body.error === "string" && body.error ? body.error : `HTTP ${response.status}`;
-    throw new StateRequestError(message, response.status, body.details);
+    // V137 (Section 186): carry the parsed body so 409 conflict lines can show the
+    // server's actual revision when the route includes one.
+    throw new StateRequestError(message, response.status, body.details, body);
   }
   if (!result || typeof result !== "object" || !("revision" in result) || typeof result.revision !== "number" || !("state" in result)) {
     throw new Error("Invalid state response.");
@@ -57,5 +59,6 @@ export async function stateRequest(site: SiteId, person: string, method: "GET" |
 
 export class StateRequestError extends Error {
   // `details` carries the server's structured debug context (site, actor, revision, timestamp) when provided.
-  constructor(message: string, readonly status: number, readonly details?: unknown) { super(message); }
+  // V137 (Section 186): `responseBody` is the full parsed error body (may carry `revision` on 409s).
+  constructor(message: string, readonly status: number, readonly details?: unknown, readonly responseBody?: unknown) { super(message); }
 }

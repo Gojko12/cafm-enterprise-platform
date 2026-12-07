@@ -2971,3 +2971,47 @@ clean 503 path; release-on-error verified. R34 regression: V133 36/36, V134 20/2
 V134.1 15/15, V135 typed-DB R29 21/21 unchanged. R35 end-to-end: full battery A-E
 PASS with one black-holed save RPC rescued by transient retry; error line shows
 phase save-rpc.
+
+## Section 186: 409 rebase silent null (wedge replay livelock) — fixed (V137, mobile V49 unchanged)
+
+Evidence (live wedge replay ~15:08Z on 02-ESOC): phone created an FJ (rev 272->273,
+inline base64 photo), web pushed an edit to the same WR at base 273 -> 409 ->
+"state conflict, retrying with jittered backoff" attempts 1-8 ALL at revision 273,
+NO "rebased onto revision" line, NO loud FAILED line, then the stuck banner. The
+wedged tab ran current V136 code - a genuine client defect, not a stale bundle.
+
+Root cause chain (verified on disk): rebaseAfterConflict read a DELTA since the
+client's stale revision; delta responses always carry state:null, so an incomplete
+delta (deltaIsComplete false) or an unchanged envelope fell through to
+raw = remote.state = null and the function returned null with NO log and NO throw;
+applyConflictRebase returned silently on null (the V134.1 loud catch only fires on
+thrown errors); revision.current never moved -> every retry re-pushed at the stale
+base -> deterministic livelock until CONFLICT_RETRY_CAP=8 escalated to the banner.
+The V126 poll already had the missing fallback (incomplete delta -> full GET); the
+V133 rebase path was written without it.
+
+Fix (V137):
+1. rebaseAfterConflict NEVER returns null silently. When the first read yields no
+   usable state (incomplete delta / unchanged envelope / missing base) it does a
+   FULL GET (no knownRevision, no since) exactly like the V126 poll fallback, and
+   logs "rebase delta read incomplete; falling back to full read" whenever the
+   fallback fires. If even the full GET fails or yields no usable state it THROWS
+   an error naming the base revision, the unchanged flag and delta completeness
+   (cause attached), so the existing V134.1 catch logs the loud FAILED line.
+   Every successful rebase still logs "rebased onto revision <n>"; every failed
+   rebase now logs too.
+2. 409 body visibility: StateRequestError carries the parsed response body
+   (responseBody); ConflictBackoff.next(revision, error) includes serverRevision
+   in the conflict log line when the 409 body has one (the pre-save 409 shape
+   includes `revision`; the mid-save shape does not - both parse safely).
+3. Nothing else moved: V132 jittered backoff + cap 8 + stuck-banner valve, V133
+   rebase convergence, V134/V134.1 merge semantics, V126 wire, V129/V130 sync-log
+   rules, V135/V136 server side untouched. No SQL. Mobile stays V49.
+
+Rehearsals: R36 wedge repro (old bundle shows silent null + no log; new code logs
+the fallback, prints "rebased onto revision N+1", returns the fresh revision),
+R37 unchanged-envelope rebase via the real route (full GET fallback, alreadyOnServer
+clears pending; old code silent null), R38 full-GET failure -> loud FAILED line,
+revision stays put, R39 both 409 shapes parse, serverRevision in the log only when
+present. R40 regression: V133 36/36, V134 20/20, V134.1 15/15, V135 R29 21/21,
+V136 R31-R35 16/16, battery A-E green. No SQL changed; mobile untouched.

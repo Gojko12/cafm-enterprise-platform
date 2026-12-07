@@ -1477,3 +1477,23 @@ Root cause of the black hole remains OPEN by design; the phase line will name it
 
 Verified: check-code-health passed, typecheck clean in web-portal, build-cloud ok,
 CRLF intact. No push, no Supabase write, no SQL file changed, mobile untouched.
+
+V137 (Section 186) 409 rebase silent null fix (wedge replay livelock). WEB-ONLY;
+no SQL, mobile stays V49.
+
+- conflict-rebase.ts: rebaseAfterConflict can never return null silently anymore -
+  unusable first read (incomplete delta / unchanged envelope / null base) falls
+  back to a FULL GET (same as the V126 poll fallback) with a "falling back to full
+  read" log line; if even that fails/yields nothing it THROWS a naming error
+  (base revision, unchanged flag, delta completeness, cause attached) so the
+  V134.1 loud catch logs it. applyConflictRebase simplified (no null path).
+- cafm-state-request.ts: StateRequestError carries responseBody (parsed error body).
+- conflict-backoff.ts + cafm-store.tsx: ConflictBackoff.next(revision, error)
+  logs serverRevision when the 409 body carries one (both 409 shapes parse safely).
+- Nothing else moved: V132 backoff+cap+banner, V133 convergence, V134/V134.1
+  merge, V126 wire, V129/V130 rules, V135/V136 server untouched.
+
+Rehearsals: R36-R39 9/9 (old bundle reproduces the silent-null bug; new code fixes
+it; loud FAILED on total read failure; both 409 shapes logged safely). R40:
+V133 36/36, V134 20/20, V134.1 15/15, V135 R29 21/21, V136 R31-R35 16/16, battery
+green. check-code-health + typecheck + build-cloud ok, CRLF intact. No push.

@@ -31,16 +31,24 @@ export class ConflictBackoff {
    * Register one conflict and return the jittered delay to wait before the next
    * push, or null when the retry cap is reached (caller escalates to the banner).
    * One syncLog line per conflict so the path is always visible in DevTools.
+   * V137 (Section 186): when the 409 body carried the server's revision, the log
+   * line shows both sides of the mismatch (client base vs server revision).
    */
-  next(revision: number): number | null {
+  next(revision: number, error?: unknown): number | null {
+    // V137: server revision from the StateRequestError response body, when present
+    // (the pre-save 409 shape includes `revision`; the mid-save 409 shape does not).
+    const serverRevision = error instanceof StateRequestError && error.responseBody && typeof error.responseBody === "object"
+      && typeof (error.responseBody as Record<string, unknown>).revision === "number"
+      ? (error.responseBody as Record<string, unknown>).revision as number
+      : undefined;
     this.attempts += 1;
     if (this.attempts > CONFLICT_RETRY_CAP) {
-      syncLog("warn", "state conflict retry cap reached, escalating to the stuck banner", { attempts: this.attempts - 1, cap: CONFLICT_RETRY_CAP, revision });
+      syncLog("warn", "state conflict retry cap reached, escalating to the stuck banner", { attempts: this.attempts - 1, cap: CONFLICT_RETRY_CAP, revision, ...(serverRevision !== undefined ? { serverRevision } : {}) });
       return null;
     }
     const base = Math.min(MAX_DELAY_MS, BASE_DELAY_MS * 2 ** (this.attempts - 1));
     const delay = Math.round(base * (0.5 + Math.random()));
-    syncLog("warn", "state conflict, retrying with jittered backoff", { attempt: this.attempts, delayMs: delay, revision });
+    syncLog("warn", "state conflict, retrying with jittered backoff", { attempt: this.attempts, delayMs: delay, revision, ...(serverRevision !== undefined ? { serverRevision } : {}) });
     return delay;
   }
 }

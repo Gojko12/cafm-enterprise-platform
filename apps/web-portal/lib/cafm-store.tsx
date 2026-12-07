@@ -455,7 +455,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
       } catch (error) {
         // V132 (Section 181): jittered backoff + retry cap + one log line per conflict.
         if (isConflictError(error)) {
-          const delay = conflictBackoff.current.next(revision.current);
+          const delay = conflictBackoff.current.next(revision.current, error); // V137: 409 body revision lands in the log line
           if (delay === null) {
             stuckRef.current = true;
             if (active) { setSyncError(null); setStuckChange("State sync kept conflicting; automatic pushes are paused. Reload from the server or discard the stuck changes."); }
