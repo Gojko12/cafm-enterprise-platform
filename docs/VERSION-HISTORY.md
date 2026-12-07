@@ -1430,3 +1430,22 @@ read 200 with sha == PG view. R30 regression on the migrated replica: V133 R9-R1
 Verified: check-code-health passed, typecheck clean in web-portal + shared-schema +
 mobile (pre-existing TableColumns note), build-cloud ok, CRLF intact. No push, no
 Supabase write, SQL file only.
+
+V135.1 (Section 184 hotfix) WR typed-DB key universe: dual-casing alias pairs
+levelName/roomCode. SQL file only (scripts/supabase-v135-wr-typed.sql updated in
+place; the failed live paste rolled back cleanly, so this file stays the single
+source). No code changes; mobile stays V49.
+
+- Key universe 103 -> 105 keys (all array occurrences byte-identical, alphabetical).
+- levelName/roomCode share the typed columns level_name/room_code, PascalCase-first
+  coalesce on write (cafm_wr_row) and backfill; camelCase-only rows are rescued.
+- New pre-commit casing guard aborts on both-casings-with-different-values (names
+  table, pair, count). Key guard message now names offending keys + counts.
+- Wire builders emit BOTH casings from the one coalesced column when not null.
+
+Rehearsal: fixtures a-f PASS (incl. aborts d/e with exact guard messages, idempotent
+2x, route round-trip both casings); R29 21/21; R30: V133 36/36 + V134 20/20 +
+V134.1 15/15 + battery A-E PASS on the migrated replica.
+
+Verified: check-code-health passed, typecheck clean, build-cloud ok, CRLF intact.
+No push, no Supabase write by Code.

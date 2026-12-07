@@ -2891,3 +2891,29 @@ Verification after deploy (Gregor's checklist, now mostly ONE command): sidebar
 "Enterprise Edition . V135"; paste the V135 SQL; `node scripts/cafm-battery.mjs
 battery` -> paste the report block + run the two sync_log queries it names. Manual
 remains ONLY the phone UI tests and one Render-dashboard glance if a test fails.
+
+### V135.1 hotfix note (Section 184): dual-casing alias pairs are supported wire synonyms
+
+The live paste of `scripts/supabase-v135-wr-typed.sql` aborted at its own pre-commit
+key guard: 227 PM work requests carry the camelCase keys `levelName` / `roomCode`
+alongside `LevelName` / `RoomCode`. These are NOT junk: `PMTargetFields`
+(smart-pm.ts) declares both casings and `BaseWorkRequestSchema` spreads them, so both
+are legal wire keys on every WR; RoomRegistry deliberately writes both with equal
+values, and readers treat each pair as synonyms with `??` fallback. V135.1 therefore:
+
+- Key universe extended 103 -> 105 keys (`levelName`, `roomCode`); all array
+  occurrences in the migration are byte-identical.
+- Canonical storage: both casings share the typed columns `level_name` / `room_code`,
+  PascalCase-first coalesce on write (cafm_wr_row) and on backfill; a row carrying
+  only the camelCase key becomes visible to PascalCase-only readers (a fix).
+- A new pre-commit CASING GUARD aborts the transaction if any row carries both
+  casings of a pair with different values (message names table, pair, row count).
+- The wire builders emit BOTH casings from the single coalesced column when not null
+  (NULL-stripping rule unchanged), so every reader order sees the same value.
+- The pre-commit key guard message now names every offending key with its row count
+  (string_agg), so one error paste is enough to extend the migration next time.
+
+Rehearsed offline (embedded PG + mini-PostgREST + real route): fixtures a-f PASS
+(Pascal-only, camel-only, both-equal, both-different aborts, unknown-key aborts naming
+the key, idempotent 2x, route save round-trip with camelCase + PascalCase precedence);
+R29 21/21, R30 regression V133 36/36 + V134 20/20 + V134.1 15/15 + battery green.

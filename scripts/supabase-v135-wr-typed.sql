@@ -1,5 +1,9 @@
 -- ============================================================================
--- supabase-v135-wr-typed.sql — V135 (Section 184) TYPED-DB STAGE 1: work_requests + deleted_work_requests
+-- supabase-v135-wr-typed.sql — V135.1 (Section 184 hotfix) TYPED-DB STAGE 1: work_requests + deleted_work_requests
+-- V135.1: the key universe is 105 keys - it additionally covers the dual-casing alias
+-- pairs LevelName/levelName and RoomCode/roomCode (schema-sanctioned synonyms,
+-- PMTargetFields). Both casings share the typed columns level_name / room_code with
+-- PascalCase-first coalesce on write and backfill; the wire builders emit BOTH casings
 -- Promotes ALL jsonb-only fields of the two work-request tables to typed columns.
 -- The cafm_blocks view reassembles the wire JSON from typed columns ONLY (no data jsonb
 -- in the read path); cafm_save_state (legacy 4-arg) and cafm_save_state_partial (9-arg)
@@ -16,7 +20,7 @@
 -- ONLY for catchall keys outside the known universe (escape hatch, see builders), so a
 -- new extra field written after the paste is never dropped from the wire.
 -- A pre-commit key guard ABORTS the whole transaction if any stored blob holds a key
--- outside the known 103-key universe, so the paste can never silently drop a field.
+-- outside the known key universe, so the paste can never silently drop a field.
 --
 -- DEPLOY-ORDER SAFE: same 9-arg partial signature and same 4-arg legacy signature; the
 -- route works unchanged before and after the paste. Idempotent: every step is guarded,
@@ -45,6 +49,49 @@ revoke all on public.work_requests_v135_backup from public, anon, authenticated,
 create table if not exists public.deleted_work_requests_v135_backup as select * from public.deleted_work_requests;
 alter table public.deleted_work_requests_v135_backup enable row level security;
 revoke all on public.deleted_work_requests_v135_backup from public, anon, authenticated, service_role;
+
+-- 1b) V135.1 CASING GUARD (before ANY data move): abort if a row carries both casings
+--     of an alias pair with DIFFERENT values; the message names table, pair, row count.
+do $$ declare v_bad bigint; begin
+  if exists (select 1 from information_schema.columns where table_schema='public' and table_name='work_requests' and column_name='data') then
+    select count(*) into v_bad from public.work_requests
+     where (data ? 'LevelName') and (data ? 'levelName')
+       and (data->>'LevelName') is distinct from (data->>'levelName');
+    if v_bad > 0 then
+      raise exception 'V135.1 casing guard: % rows in work_requests carry LevelName/levelName with different values', v_bad;
+    end if;
+  end if;
+end $$;
+do $$ declare v_bad bigint; begin
+  if exists (select 1 from information_schema.columns where table_schema='public' and table_name='work_requests' and column_name='data') then
+    select count(*) into v_bad from public.work_requests
+     where (data ? 'RoomCode') and (data ? 'roomCode')
+       and (data->>'RoomCode') is distinct from (data->>'roomCode');
+    if v_bad > 0 then
+      raise exception 'V135.1 casing guard: % rows in work_requests carry RoomCode/roomCode with different values', v_bad;
+    end if;
+  end if;
+end $$;
+do $$ declare v_bad bigint; begin
+  if exists (select 1 from information_schema.columns where table_schema='public' and table_name='deleted_work_requests' and column_name='data') then
+    select count(*) into v_bad from public.deleted_work_requests
+     where (data ? 'LevelName') and (data ? 'levelName')
+       and (data->>'LevelName') is distinct from (data->>'levelName');
+    if v_bad > 0 then
+      raise exception 'V135.1 casing guard: % rows in deleted_work_requests carry LevelName/levelName with different values', v_bad;
+    end if;
+  end if;
+end $$;
+do $$ declare v_bad bigint; begin
+  if exists (select 1 from information_schema.columns where table_schema='public' and table_name='deleted_work_requests' and column_name='data') then
+    select count(*) into v_bad from public.deleted_work_requests
+     where (data ? 'RoomCode') and (data ? 'roomCode')
+       and (data->>'RoomCode') is distinct from (data->>'roomCode');
+    if v_bad > 0 then
+      raise exception 'V135.1 casing guard: % rows in deleted_work_requests carry RoomCode/roomCode with different values', v_bad;
+    end if;
+  end if;
+end $$;
 
 -- 2) Demote data jsonb to the shadow column (rename keeps the NOT NULL constraint;
 --    dependent views/functions are auto-updated by the rename and keep working).
@@ -198,7 +245,9 @@ alter table public.deleted_work_requests add column if not exists updated_at_x t
     rough_scope_notes = cafm_wr_data_legacy->>'roughScopeNotes',
     time_sessions = cafm_wr_data_legacy->'timeSessions',
     todo_steps = cafm_wr_data_legacy->'todoSteps',
-    updated_at_x = cafm_wr_data_legacy->>'updatedAt';
+    updated_at_x = cafm_wr_data_legacy->>'updatedAt',
+    level_name = coalesce(cafm_wr_data_legacy->>'LevelName', cafm_wr_data_legacy->>'levelName'),
+    room_code = coalesce(cafm_wr_data_legacy->>'RoomCode', cafm_wr_data_legacy->>'roomCode');
   update public.deleted_work_requests set
     acceptance_gates = cafm_dwr_data_legacy->'AcceptanceGates',
     active_freeze_name = cafm_dwr_data_legacy->>'ActiveFreezeName',
@@ -244,22 +293,32 @@ alter table public.deleted_work_requests add column if not exists updated_at_x t
     rough_scope_notes = cafm_dwr_data_legacy->>'roughScopeNotes',
     time_sessions = cafm_dwr_data_legacy->'timeSessions',
     todo_steps = cafm_dwr_data_legacy->'todoSteps',
-    updated_at_x = cafm_dwr_data_legacy->>'updatedAt';
+    updated_at_x = cafm_dwr_data_legacy->>'updatedAt',
+    level_name = coalesce(cafm_dwr_data_legacy->>'LevelName', cafm_dwr_data_legacy->>'levelName'),
+    room_code = coalesce(cafm_dwr_data_legacy->>'RoomCode', cafm_dwr_data_legacy->>'roomCode');
 
 -- 5) Pre-commit KEY GUARD: abort the whole transaction if any stored blob has a key
---    outside the known universe (the paste must never silently drop a field).
-do $$ declare v_bad bigint; begin
-  select count(*) into v_bad from public.work_requests
-   where (select count(*) from jsonb_object_keys(cafm_wr_data_legacy) as kk(key) where key not in (select unnest(array['AcceptanceGates', 'ActiveFreezeName', 'Activity', 'ActualCostEur', 'AssignedCraftpersonIds', 'AssignedRoles', 'AssignedUserIds', 'Attachments', 'ChecklistCompleted', 'ChecklistHistory', 'ChecklistIncompleteOverride', 'ChecklistInstances', 'ChecklistResults', 'ChecklistStandardCode', 'ChecklistSteps', 'ClosedAt', 'CompletedAt', 'CostType', 'CraftpersonAssignments', 'CraftpersonLabor', 'CreatedBy', 'CreatedDate', 'DESCRIPTION', 'Description', 'DowntimeMinutes', 'DueDate', 'ESAWorkType', 'EquipmentCodes', 'EscalatedToLJ_WR_ID', 'EstimatedCostEur', 'ExpectedHours', 'FreezeEndDate', 'FreezeReason', 'FreezeStartDate', 'FreezeStartedAt', 'Helper_SortUrgency', 'IntakeChannel', 'IsFrozen', 'JobID', 'LevelName', 'MarginDate', 'MobileWorkSessions', 'OpenedByName', 'OpenedByPersonId', 'OpenedByRole', 'OriginatingFJ_WR_ID', 'PM_CycleKey', 'ParentPM_WR_ID', 'Percentage', 'ProblemLocation', 'ProcessTrack', 'QA_AuditStatus', 'QA_CompletionDate', 'QA_InspectedBy', 'QA_InspectedDate', 'QA_SelectionMode', 'ReopenCount', 'ReopenedHistory', 'RequestorDepartment', 'RequestorEmail', 'RequestorName', 'RequestorPhone', 'RequiresDrawingUpdate', 'RequiresInventoryUpdate', 'RequiresSAT', 'RoomCode', 'Satisfaction', 'ScheduleId', 'SiteId', 'SlaDueAt', 'SlaMarginAt', 'SlaStartAt', 'SlaTargetLabel', 'StageHistory', 'StartDate', 'StartDateTBD', 'StartDate_DateToPerform', 'StepAuditLogs', 'TimeLogs', 'TotalTimeMinutes', 'TradeId', 'TradeName', 'UpdatedAt', 'Urgency', 'UrgencyCode', 'WR_ID', 'WR_Type', 'WorkRequestStatus', 'WorkRequestSubstatus', 'absorbedFrequencies', 'bl_id', 'freezeAcknowledged', 'laborEntries', 'pmFrequency', 'pmsId', 'qaStagedVerdict', 'roughScopeNotes', 'suppressionGroupName', 'targetKey', 'targetType', 'timeSessions', 'todoSteps', 'updatedAt']::text[]))) > 0;
+--    outside the known universe (the paste must never silently drop a field). V135.1:
+--    the exception message names every offending key with its row count (string_agg),
+--    so one error paste is enough to extend the migration - no extra probe cycle.
+do $$ declare v_bad bigint; v_keys text; begin
+  select count(*) into v_bad from public.work_requests w
+   where exists (select 1 from jsonb_object_keys(w.cafm_wr_data_legacy) as kk(key) where kk.key not in (select unnest(array['AcceptanceGates', 'ActiveFreezeName', 'Activity', 'ActualCostEur', 'AssignedCraftpersonIds', 'AssignedRoles', 'AssignedUserIds', 'Attachments', 'ChecklistCompleted', 'ChecklistHistory', 'ChecklistIncompleteOverride', 'ChecklistInstances', 'ChecklistResults', 'ChecklistStandardCode', 'ChecklistSteps', 'ClosedAt', 'CompletedAt', 'CostType', 'CraftpersonAssignments', 'CraftpersonLabor', 'CreatedBy', 'CreatedDate', 'DESCRIPTION', 'Description', 'DowntimeMinutes', 'DueDate', 'ESAWorkType', 'EquipmentCodes', 'EscalatedToLJ_WR_ID', 'EstimatedCostEur', 'ExpectedHours', 'FreezeEndDate', 'FreezeReason', 'FreezeStartDate', 'FreezeStartedAt', 'Helper_SortUrgency', 'IntakeChannel', 'IsFrozen', 'JobID', 'LevelName', 'MarginDate', 'MobileWorkSessions', 'OpenedByName', 'OpenedByPersonId', 'OpenedByRole', 'OriginatingFJ_WR_ID', 'PM_CycleKey', 'ParentPM_WR_ID', 'Percentage', 'ProblemLocation', 'ProcessTrack', 'QA_AuditStatus', 'QA_CompletionDate', 'QA_InspectedBy', 'QA_InspectedDate', 'QA_SelectionMode', 'ReopenCount', 'ReopenedHistory', 'RequestorDepartment', 'RequestorEmail', 'RequestorName', 'RequestorPhone', 'RequiresDrawingUpdate', 'RequiresInventoryUpdate', 'RequiresSAT', 'RoomCode', 'Satisfaction', 'ScheduleId', 'SiteId', 'SlaDueAt', 'SlaMarginAt', 'SlaStartAt', 'SlaTargetLabel', 'StageHistory', 'StartDate', 'StartDateTBD', 'StartDate_DateToPerform', 'StepAuditLogs', 'TimeLogs', 'TotalTimeMinutes', 'TradeId', 'TradeName', 'UpdatedAt', 'Urgency', 'UrgencyCode', 'WR_ID', 'WR_Type', 'WorkRequestStatus', 'WorkRequestSubstatus', 'absorbedFrequencies', 'bl_id', 'freezeAcknowledged', 'laborEntries', 'levelName', 'pmFrequency', 'pmsId', 'qaStagedVerdict', 'roomCode', 'roughScopeNotes', 'suppressionGroupName', 'targetKey', 'targetType', 'timeSessions', 'todoSteps', 'updatedAt']::text[])));
+  select coalesce(string_agg(s.key || ':' || s.n, ', ' order by s.key), '') into v_keys
+    from (select kk.key, count(*)::text as n from public.work_requests w, jsonb_object_keys(w.cafm_wr_data_legacy) as kk(key)
+           where kk.key not in (select unnest(array['AcceptanceGates', 'ActiveFreezeName', 'Activity', 'ActualCostEur', 'AssignedCraftpersonIds', 'AssignedRoles', 'AssignedUserIds', 'Attachments', 'ChecklistCompleted', 'ChecklistHistory', 'ChecklistIncompleteOverride', 'ChecklistInstances', 'ChecklistResults', 'ChecklistStandardCode', 'ChecklistSteps', 'ClosedAt', 'CompletedAt', 'CostType', 'CraftpersonAssignments', 'CraftpersonLabor', 'CreatedBy', 'CreatedDate', 'DESCRIPTION', 'Description', 'DowntimeMinutes', 'DueDate', 'ESAWorkType', 'EquipmentCodes', 'EscalatedToLJ_WR_ID', 'EstimatedCostEur', 'ExpectedHours', 'FreezeEndDate', 'FreezeReason', 'FreezeStartDate', 'FreezeStartedAt', 'Helper_SortUrgency', 'IntakeChannel', 'IsFrozen', 'JobID', 'LevelName', 'MarginDate', 'MobileWorkSessions', 'OpenedByName', 'OpenedByPersonId', 'OpenedByRole', 'OriginatingFJ_WR_ID', 'PM_CycleKey', 'ParentPM_WR_ID', 'Percentage', 'ProblemLocation', 'ProcessTrack', 'QA_AuditStatus', 'QA_CompletionDate', 'QA_InspectedBy', 'QA_InspectedDate', 'QA_SelectionMode', 'ReopenCount', 'ReopenedHistory', 'RequestorDepartment', 'RequestorEmail', 'RequestorName', 'RequestorPhone', 'RequiresDrawingUpdate', 'RequiresInventoryUpdate', 'RequiresSAT', 'RoomCode', 'Satisfaction', 'ScheduleId', 'SiteId', 'SlaDueAt', 'SlaMarginAt', 'SlaStartAt', 'SlaTargetLabel', 'StageHistory', 'StartDate', 'StartDateTBD', 'StartDate_DateToPerform', 'StepAuditLogs', 'TimeLogs', 'TotalTimeMinutes', 'TradeId', 'TradeName', 'UpdatedAt', 'Urgency', 'UrgencyCode', 'WR_ID', 'WR_Type', 'WorkRequestStatus', 'WorkRequestSubstatus', 'absorbedFrequencies', 'bl_id', 'freezeAcknowledged', 'laborEntries', 'levelName', 'pmFrequency', 'pmsId', 'qaStagedVerdict', 'roomCode', 'roughScopeNotes', 'suppressionGroupName', 'targetKey', 'targetType', 'timeSessions', 'todoSteps', 'updatedAt']::text[])) group by kk.key) s;
   if v_bad > 0 then
-    raise exception 'V135 key guard: % rows in work_requests carry keys outside the known 103-key universe; extend the migration first', v_bad;
+    raise exception 'V135.1 key guard: % rows in work_requests carry keys outside the known 105-key universe: %', v_bad, v_keys;
   end if;
 end $$;
-do $$ declare v_bad bigint; begin
-  select count(*) into v_bad from public.deleted_work_requests
-   where (select count(*) from jsonb_object_keys(cafm_dwr_data_legacy) as kk(key) where key not in (select unnest(array['AcceptanceGates', 'ActiveFreezeName', 'Activity', 'ActualCostEur', 'AssignedCraftpersonIds', 'AssignedRoles', 'AssignedUserIds', 'Attachments', 'ChecklistCompleted', 'ChecklistHistory', 'ChecklistIncompleteOverride', 'ChecklistInstances', 'ChecklistResults', 'ChecklistStandardCode', 'ChecklistSteps', 'ClosedAt', 'CompletedAt', 'CostType', 'CraftpersonAssignments', 'CraftpersonLabor', 'CreatedBy', 'CreatedDate', 'DESCRIPTION', 'Description', 'DowntimeMinutes', 'DueDate', 'ESAWorkType', 'EquipmentCodes', 'EscalatedToLJ_WR_ID', 'EstimatedCostEur', 'ExpectedHours', 'FreezeEndDate', 'FreezeReason', 'FreezeStartDate', 'FreezeStartedAt', 'Helper_SortUrgency', 'IntakeChannel', 'IsFrozen', 'JobID', 'LevelName', 'MarginDate', 'MobileWorkSessions', 'OpenedByName', 'OpenedByPersonId', 'OpenedByRole', 'OriginatingFJ_WR_ID', 'PM_CycleKey', 'ParentPM_WR_ID', 'Percentage', 'ProblemLocation', 'ProcessTrack', 'QA_AuditStatus', 'QA_CompletionDate', 'QA_InspectedBy', 'QA_InspectedDate', 'QA_SelectionMode', 'ReopenCount', 'ReopenedHistory', 'RequestorDepartment', 'RequestorEmail', 'RequestorName', 'RequestorPhone', 'RequiresDrawingUpdate', 'RequiresInventoryUpdate', 'RequiresSAT', 'RoomCode', 'Satisfaction', 'ScheduleId', 'SiteId', 'SlaDueAt', 'SlaMarginAt', 'SlaStartAt', 'SlaTargetLabel', 'StageHistory', 'StartDate', 'StartDateTBD', 'StartDate_DateToPerform', 'StepAuditLogs', 'TimeLogs', 'TotalTimeMinutes', 'TradeId', 'TradeName', 'UpdatedAt', 'Urgency', 'UrgencyCode', 'WR_ID', 'WR_Type', 'WorkRequestStatus', 'WorkRequestSubstatus', 'absorbedFrequencies', 'bl_id', 'freezeAcknowledged', 'laborEntries', 'pmFrequency', 'pmsId', 'qaStagedVerdict', 'roughScopeNotes', 'suppressionGroupName', 'targetKey', 'targetType', 'timeSessions', 'todoSteps', 'updatedAt']::text[]))) > 0;
+do $$ declare v_bad bigint; v_keys text; begin
+  select count(*) into v_bad from public.deleted_work_requests w
+   where exists (select 1 from jsonb_object_keys(w.cafm_dwr_data_legacy) as kk(key) where kk.key not in (select unnest(array['AcceptanceGates', 'ActiveFreezeName', 'Activity', 'ActualCostEur', 'AssignedCraftpersonIds', 'AssignedRoles', 'AssignedUserIds', 'Attachments', 'ChecklistCompleted', 'ChecklistHistory', 'ChecklistIncompleteOverride', 'ChecklistInstances', 'ChecklistResults', 'ChecklistStandardCode', 'ChecklistSteps', 'ClosedAt', 'CompletedAt', 'CostType', 'CraftpersonAssignments', 'CraftpersonLabor', 'CreatedBy', 'CreatedDate', 'DESCRIPTION', 'Description', 'DowntimeMinutes', 'DueDate', 'ESAWorkType', 'EquipmentCodes', 'EscalatedToLJ_WR_ID', 'EstimatedCostEur', 'ExpectedHours', 'FreezeEndDate', 'FreezeReason', 'FreezeStartDate', 'FreezeStartedAt', 'Helper_SortUrgency', 'IntakeChannel', 'IsFrozen', 'JobID', 'LevelName', 'MarginDate', 'MobileWorkSessions', 'OpenedByName', 'OpenedByPersonId', 'OpenedByRole', 'OriginatingFJ_WR_ID', 'PM_CycleKey', 'ParentPM_WR_ID', 'Percentage', 'ProblemLocation', 'ProcessTrack', 'QA_AuditStatus', 'QA_CompletionDate', 'QA_InspectedBy', 'QA_InspectedDate', 'QA_SelectionMode', 'ReopenCount', 'ReopenedHistory', 'RequestorDepartment', 'RequestorEmail', 'RequestorName', 'RequestorPhone', 'RequiresDrawingUpdate', 'RequiresInventoryUpdate', 'RequiresSAT', 'RoomCode', 'Satisfaction', 'ScheduleId', 'SiteId', 'SlaDueAt', 'SlaMarginAt', 'SlaStartAt', 'SlaTargetLabel', 'StageHistory', 'StartDate', 'StartDateTBD', 'StartDate_DateToPerform', 'StepAuditLogs', 'TimeLogs', 'TotalTimeMinutes', 'TradeId', 'TradeName', 'UpdatedAt', 'Urgency', 'UrgencyCode', 'WR_ID', 'WR_Type', 'WorkRequestStatus', 'WorkRequestSubstatus', 'absorbedFrequencies', 'bl_id', 'freezeAcknowledged', 'laborEntries', 'levelName', 'pmFrequency', 'pmsId', 'qaStagedVerdict', 'roomCode', 'roughScopeNotes', 'suppressionGroupName', 'targetKey', 'targetType', 'timeSessions', 'todoSteps', 'updatedAt']::text[])));
+  select coalesce(string_agg(s.key || ':' || s.n, ', ' order by s.key), '') into v_keys
+    from (select kk.key, count(*)::text as n from public.deleted_work_requests w, jsonb_object_keys(w.cafm_dwr_data_legacy) as kk(key)
+           where kk.key not in (select unnest(array['AcceptanceGates', 'ActiveFreezeName', 'Activity', 'ActualCostEur', 'AssignedCraftpersonIds', 'AssignedRoles', 'AssignedUserIds', 'Attachments', 'ChecklistCompleted', 'ChecklistHistory', 'ChecklistIncompleteOverride', 'ChecklistInstances', 'ChecklistResults', 'ChecklistStandardCode', 'ChecklistSteps', 'ClosedAt', 'CompletedAt', 'CostType', 'CraftpersonAssignments', 'CraftpersonLabor', 'CreatedBy', 'CreatedDate', 'DESCRIPTION', 'Description', 'DowntimeMinutes', 'DueDate', 'ESAWorkType', 'EquipmentCodes', 'EscalatedToLJ_WR_ID', 'EstimatedCostEur', 'ExpectedHours', 'FreezeEndDate', 'FreezeReason', 'FreezeStartDate', 'FreezeStartedAt', 'Helper_SortUrgency', 'IntakeChannel', 'IsFrozen', 'JobID', 'LevelName', 'MarginDate', 'MobileWorkSessions', 'OpenedByName', 'OpenedByPersonId', 'OpenedByRole', 'OriginatingFJ_WR_ID', 'PM_CycleKey', 'ParentPM_WR_ID', 'Percentage', 'ProblemLocation', 'ProcessTrack', 'QA_AuditStatus', 'QA_CompletionDate', 'QA_InspectedBy', 'QA_InspectedDate', 'QA_SelectionMode', 'ReopenCount', 'ReopenedHistory', 'RequestorDepartment', 'RequestorEmail', 'RequestorName', 'RequestorPhone', 'RequiresDrawingUpdate', 'RequiresInventoryUpdate', 'RequiresSAT', 'RoomCode', 'Satisfaction', 'ScheduleId', 'SiteId', 'SlaDueAt', 'SlaMarginAt', 'SlaStartAt', 'SlaTargetLabel', 'StageHistory', 'StartDate', 'StartDateTBD', 'StartDate_DateToPerform', 'StepAuditLogs', 'TimeLogs', 'TotalTimeMinutes', 'TradeId', 'TradeName', 'UpdatedAt', 'Urgency', 'UrgencyCode', 'WR_ID', 'WR_Type', 'WorkRequestStatus', 'WorkRequestSubstatus', 'absorbedFrequencies', 'bl_id', 'freezeAcknowledged', 'laborEntries', 'levelName', 'pmFrequency', 'pmsId', 'qaStagedVerdict', 'roomCode', 'roughScopeNotes', 'suppressionGroupName', 'targetKey', 'targetType', 'timeSessions', 'todoSteps', 'updatedAt']::text[])) group by kk.key) s;
   if v_bad > 0 then
-    raise exception 'V135 key guard: % rows in deleted_work_requests carry keys outside the known 103-key universe; extend the migration first', v_bad;
+    raise exception 'V135.1 key guard: % rows in deleted_work_requests carry keys outside the known 105-key universe: %', v_bad, v_keys;
   end if;
 end $$;
 
@@ -377,9 +436,11 @@ AS $function$
            'bl_id', w.bl_id,
            'freezeAcknowledged', w.freeze_acknowledged,
            'laborEntries', w.labor_entries,
+           'levelName', w.level_name,
            'pmFrequency', w.pm_frequency,
            'pmsId', w.pms_id,
            'qaStagedVerdict', w.qa_staged_verdict,
+           'roomCode', w.room_code,
            'roughScopeNotes', w.rough_scope_notes,
            'suppressionGroupName', w.suppression_group_name,
            'targetKey', w.target_key,
@@ -391,7 +452,7 @@ AS $function$
       || coalesce((
         select jsonb_object_agg(key, value)
         from jsonb_each(w.cafm_wr_data_legacy)
-        where key not in (select unnest(array['AcceptanceGates', 'ActiveFreezeName', 'Activity', 'ActualCostEur', 'AssignedCraftpersonIds', 'AssignedRoles', 'AssignedUserIds', 'Attachments', 'ChecklistCompleted', 'ChecklistHistory', 'ChecklistIncompleteOverride', 'ChecklistInstances', 'ChecklistResults', 'ChecklistStandardCode', 'ChecklistSteps', 'ClosedAt', 'CompletedAt', 'CostType', 'CraftpersonAssignments', 'CraftpersonLabor', 'CreatedBy', 'CreatedDate', 'DESCRIPTION', 'Description', 'DowntimeMinutes', 'DueDate', 'ESAWorkType', 'EquipmentCodes', 'EscalatedToLJ_WR_ID', 'EstimatedCostEur', 'ExpectedHours', 'FreezeEndDate', 'FreezeReason', 'FreezeStartDate', 'FreezeStartedAt', 'Helper_SortUrgency', 'IntakeChannel', 'IsFrozen', 'JobID', 'LevelName', 'MarginDate', 'MobileWorkSessions', 'OpenedByName', 'OpenedByPersonId', 'OpenedByRole', 'OriginatingFJ_WR_ID', 'PM_CycleKey', 'ParentPM_WR_ID', 'Percentage', 'ProblemLocation', 'ProcessTrack', 'QA_AuditStatus', 'QA_CompletionDate', 'QA_InspectedBy', 'QA_InspectedDate', 'QA_SelectionMode', 'ReopenCount', 'ReopenedHistory', 'RequestorDepartment', 'RequestorEmail', 'RequestorName', 'RequestorPhone', 'RequiresDrawingUpdate', 'RequiresInventoryUpdate', 'RequiresSAT', 'RoomCode', 'Satisfaction', 'ScheduleId', 'SiteId', 'SlaDueAt', 'SlaMarginAt', 'SlaStartAt', 'SlaTargetLabel', 'StageHistory', 'StartDate', 'StartDateTBD', 'StartDate_DateToPerform', 'StepAuditLogs', 'TimeLogs', 'TotalTimeMinutes', 'TradeId', 'TradeName', 'UpdatedAt', 'Urgency', 'UrgencyCode', 'WR_ID', 'WR_Type', 'WorkRequestStatus', 'WorkRequestSubstatus', 'absorbedFrequencies', 'bl_id', 'freezeAcknowledged', 'laborEntries', 'pmFrequency', 'pmsId', 'qaStagedVerdict', 'roughScopeNotes', 'suppressionGroupName', 'targetKey', 'targetType', 'timeSessions', 'todoSteps', 'updatedAt']::text[]))
+        where key not in (select unnest(array['AcceptanceGates', 'ActiveFreezeName', 'Activity', 'ActualCostEur', 'AssignedCraftpersonIds', 'AssignedRoles', 'AssignedUserIds', 'Attachments', 'ChecklistCompleted', 'ChecklistHistory', 'ChecklistIncompleteOverride', 'ChecklistInstances', 'ChecklistResults', 'ChecklistStandardCode', 'ChecklistSteps', 'ClosedAt', 'CompletedAt', 'CostType', 'CraftpersonAssignments', 'CraftpersonLabor', 'CreatedBy', 'CreatedDate', 'DESCRIPTION', 'Description', 'DowntimeMinutes', 'DueDate', 'ESAWorkType', 'EquipmentCodes', 'EscalatedToLJ_WR_ID', 'EstimatedCostEur', 'ExpectedHours', 'FreezeEndDate', 'FreezeReason', 'FreezeStartDate', 'FreezeStartedAt', 'Helper_SortUrgency', 'IntakeChannel', 'IsFrozen', 'JobID', 'LevelName', 'MarginDate', 'MobileWorkSessions', 'OpenedByName', 'OpenedByPersonId', 'OpenedByRole', 'OriginatingFJ_WR_ID', 'PM_CycleKey', 'ParentPM_WR_ID', 'Percentage', 'ProblemLocation', 'ProcessTrack', 'QA_AuditStatus', 'QA_CompletionDate', 'QA_InspectedBy', 'QA_InspectedDate', 'QA_SelectionMode', 'ReopenCount', 'ReopenedHistory', 'RequestorDepartment', 'RequestorEmail', 'RequestorName', 'RequestorPhone', 'RequiresDrawingUpdate', 'RequiresInventoryUpdate', 'RequiresSAT', 'RoomCode', 'Satisfaction', 'ScheduleId', 'SiteId', 'SlaDueAt', 'SlaMarginAt', 'SlaStartAt', 'SlaTargetLabel', 'StageHistory', 'StartDate', 'StartDateTBD', 'StartDate_DateToPerform', 'StepAuditLogs', 'TimeLogs', 'TotalTimeMinutes', 'TradeId', 'TradeName', 'UpdatedAt', 'Urgency', 'UrgencyCode', 'WR_ID', 'WR_Type', 'WorkRequestStatus', 'WorkRequestSubstatus', 'absorbedFrequencies', 'bl_id', 'freezeAcknowledged', 'laborEntries', 'levelName', 'pmFrequency', 'pmsId', 'qaStagedVerdict', 'roomCode', 'roughScopeNotes', 'suppressionGroupName', 'targetKey', 'targetType', 'timeSessions', 'todoSteps', 'updatedAt']::text[]))
       ), '{}'::jsonb)
     )
     where value is distinct from 'null'::jsonb
@@ -510,9 +571,11 @@ AS $function$
            'bl_id', d.bl_id,
            'freezeAcknowledged', d.freeze_acknowledged,
            'laborEntries', d.labor_entries,
+           'levelName', d.level_name,
            'pmFrequency', d.pm_frequency,
            'pmsId', d.pms_id,
            'qaStagedVerdict', d.qa_staged_verdict,
+           'roomCode', d.room_code,
            'roughScopeNotes', d.rough_scope_notes,
            'suppressionGroupName', d.suppression_group_name,
            'targetKey', d.target_key,
@@ -524,7 +587,7 @@ AS $function$
       || coalesce((
         select jsonb_object_agg(key, value)
         from jsonb_each(d.cafm_dwr_data_legacy)
-        where key not in (select unnest(array['AcceptanceGates', 'ActiveFreezeName', 'Activity', 'ActualCostEur', 'AssignedCraftpersonIds', 'AssignedRoles', 'AssignedUserIds', 'Attachments', 'ChecklistCompleted', 'ChecklistHistory', 'ChecklistIncompleteOverride', 'ChecklistInstances', 'ChecklistResults', 'ChecklistStandardCode', 'ChecklistSteps', 'ClosedAt', 'CompletedAt', 'CostType', 'CraftpersonAssignments', 'CraftpersonLabor', 'CreatedBy', 'CreatedDate', 'DESCRIPTION', 'Description', 'DowntimeMinutes', 'DueDate', 'ESAWorkType', 'EquipmentCodes', 'EscalatedToLJ_WR_ID', 'EstimatedCostEur', 'ExpectedHours', 'FreezeEndDate', 'FreezeReason', 'FreezeStartDate', 'FreezeStartedAt', 'Helper_SortUrgency', 'IntakeChannel', 'IsFrozen', 'JobID', 'LevelName', 'MarginDate', 'MobileWorkSessions', 'OpenedByName', 'OpenedByPersonId', 'OpenedByRole', 'OriginatingFJ_WR_ID', 'PM_CycleKey', 'ParentPM_WR_ID', 'Percentage', 'ProblemLocation', 'ProcessTrack', 'QA_AuditStatus', 'QA_CompletionDate', 'QA_InspectedBy', 'QA_InspectedDate', 'QA_SelectionMode', 'ReopenCount', 'ReopenedHistory', 'RequestorDepartment', 'RequestorEmail', 'RequestorName', 'RequestorPhone', 'RequiresDrawingUpdate', 'RequiresInventoryUpdate', 'RequiresSAT', 'RoomCode', 'Satisfaction', 'ScheduleId', 'SiteId', 'SlaDueAt', 'SlaMarginAt', 'SlaStartAt', 'SlaTargetLabel', 'StageHistory', 'StartDate', 'StartDateTBD', 'StartDate_DateToPerform', 'StepAuditLogs', 'TimeLogs', 'TotalTimeMinutes', 'TradeId', 'TradeName', 'UpdatedAt', 'Urgency', 'UrgencyCode', 'WR_ID', 'WR_Type', 'WorkRequestStatus', 'WorkRequestSubstatus', 'absorbedFrequencies', 'bl_id', 'freezeAcknowledged', 'laborEntries', 'pmFrequency', 'pmsId', 'qaStagedVerdict', 'roughScopeNotes', 'suppressionGroupName', 'targetKey', 'targetType', 'timeSessions', 'todoSteps', 'updatedAt']::text[]))
+        where key not in (select unnest(array['AcceptanceGates', 'ActiveFreezeName', 'Activity', 'ActualCostEur', 'AssignedCraftpersonIds', 'AssignedRoles', 'AssignedUserIds', 'Attachments', 'ChecklistCompleted', 'ChecklistHistory', 'ChecklistIncompleteOverride', 'ChecklistInstances', 'ChecklistResults', 'ChecklistStandardCode', 'ChecklistSteps', 'ClosedAt', 'CompletedAt', 'CostType', 'CraftpersonAssignments', 'CraftpersonLabor', 'CreatedBy', 'CreatedDate', 'DESCRIPTION', 'Description', 'DowntimeMinutes', 'DueDate', 'ESAWorkType', 'EquipmentCodes', 'EscalatedToLJ_WR_ID', 'EstimatedCostEur', 'ExpectedHours', 'FreezeEndDate', 'FreezeReason', 'FreezeStartDate', 'FreezeStartedAt', 'Helper_SortUrgency', 'IntakeChannel', 'IsFrozen', 'JobID', 'LevelName', 'MarginDate', 'MobileWorkSessions', 'OpenedByName', 'OpenedByPersonId', 'OpenedByRole', 'OriginatingFJ_WR_ID', 'PM_CycleKey', 'ParentPM_WR_ID', 'Percentage', 'ProblemLocation', 'ProcessTrack', 'QA_AuditStatus', 'QA_CompletionDate', 'QA_InspectedBy', 'QA_InspectedDate', 'QA_SelectionMode', 'ReopenCount', 'ReopenedHistory', 'RequestorDepartment', 'RequestorEmail', 'RequestorName', 'RequestorPhone', 'RequiresDrawingUpdate', 'RequiresInventoryUpdate', 'RequiresSAT', 'RoomCode', 'Satisfaction', 'ScheduleId', 'SiteId', 'SlaDueAt', 'SlaMarginAt', 'SlaStartAt', 'SlaTargetLabel', 'StageHistory', 'StartDate', 'StartDateTBD', 'StartDate_DateToPerform', 'StepAuditLogs', 'TimeLogs', 'TotalTimeMinutes', 'TradeId', 'TradeName', 'UpdatedAt', 'Urgency', 'UrgencyCode', 'WR_ID', 'WR_Type', 'WorkRequestStatus', 'WorkRequestSubstatus', 'absorbedFrequencies', 'bl_id', 'freezeAcknowledged', 'laborEntries', 'levelName', 'pmFrequency', 'pmsId', 'qaStagedVerdict', 'roomCode', 'roughScopeNotes', 'suppressionGroupName', 'targetKey', 'targetType', 'timeSessions', 'todoSteps', 'updatedAt']::text[]))
       ), '{}'::jsonb)
     )
     where value is distinct from 'null'::jsonb
@@ -556,8 +619,8 @@ AS $function$
          nullif(w->>'Percentage', '')::numeric,
          w->>'Description',
          w->>'bl_id',
-         w->>'LevelName',
-         w->>'RoomCode',
+         coalesce(w->>'LevelName', w->>'levelName'),
+         coalesce(w->>'RoomCode', w->>'roomCode'),
          w->>'ProblemLocation',
          w->>'TradeId',
          w->>'TradeName',
@@ -1766,21 +1829,40 @@ select table_name, count(*) from information_schema.columns where table_schema='
 -- 9b. Row counts match the backups exactly.
 select (select count(*) from public.work_requests) as wr, (select count(*) from public.work_requests_v135_backup) as wr_bak,
        (select count(*) from public.deleted_work_requests) as dwr, (select count(*) from public.deleted_work_requests_v135_backup) as dwr_bak;
--- 9c. Wire fidelity: normalized (key-order- and null-insensitive) equality between the
---     rebuilt JSON and the shadow blob must be 0 mismatches on BOTH tables.
+-- 9c. Wire fidelity: normalized equality between the rebuilt JSON and the shadow blob
+--     must be 0 mismatches on BOTH tables. Normalization: key order and nulls ignored,
+--     V135.1 alias pairs normalized (levelName promoted to LevelName when PascalCase is
+--     absent; dropped when both are present - the builder emits both from one column).
 select count(*) as work_requests_mismatches from public.work_requests w where
-  (select jsonb_object_agg(key, value) from jsonb_each(cafm_wr_json(w)) where value is distinct from 'null'::jsonb)
+  (select jsonb_object_agg(key, value) from jsonb_each(cafm_wr_json(w)) where value is distinct from 'null'::jsonb and key not in ('levelName','roomCode'))
+       || coalesce((select jsonb_build_object('LevelName', value) from jsonb_each(cafm_wr_json(w)) where key = 'levelName' and (cafm_wr_json(w) ->> 'LevelName') is null), '{}'::jsonb)
+       || coalesce((select jsonb_build_object('RoomCode', value) from jsonb_each(cafm_wr_json(w)) where key = 'roomCode' and (cafm_wr_json(w) ->> 'RoomCode') is null), '{}'::jsonb)
     is distinct from
-  (select jsonb_object_agg(key, value) from jsonb_each(cafm_wr_data_legacy) where value is distinct from 'null'::jsonb);
+  (select jsonb_object_agg(key, value) from jsonb_each(cafm_wr_data_legacy) where value is distinct from 'null'::jsonb and key not in ('levelName','roomCode'))
+       || coalesce((select jsonb_build_object('LevelName', value) from jsonb_each(cafm_wr_data_legacy) where key = 'levelName' and (cafm_wr_data_legacy ->> 'LevelName') is null), '{}'::jsonb)
+       || coalesce((select jsonb_build_object('RoomCode', value) from jsonb_each(cafm_wr_data_legacy) where key = 'roomCode' and (cafm_wr_data_legacy ->> 'RoomCode') is null), '{}'::jsonb);
 select count(*) as deleted_work_requests_mismatches from public.deleted_work_requests d where
-  (select jsonb_object_agg(key, value) from jsonb_each(cafm_dwr_json(d)) where value is distinct from 'null'::jsonb)
+  (select jsonb_object_agg(key, value) from jsonb_each(cafm_dwr_json(d)) where value is distinct from 'null'::jsonb and key not in ('levelName','roomCode'))
+       || coalesce((select jsonb_build_object('LevelName', value) from jsonb_each(cafm_dwr_json(d)) where key = 'levelName' and (cafm_dwr_json(d) ->> 'LevelName') is null), '{}'::jsonb)
+       || coalesce((select jsonb_build_object('RoomCode', value) from jsonb_each(cafm_dwr_json(d)) where key = 'roomCode' and (cafm_dwr_json(d) ->> 'RoomCode') is null), '{}'::jsonb)
     is distinct from
-  (select jsonb_object_agg(key, value) from jsonb_each(cafm_dwr_data_legacy) where value is distinct from 'null'::jsonb);
--- 9d. Key universe: no row carries keys outside the known set (same as the pre-commit guard).
-select count(*) as work_requests_unknown_keys from public.work_requests where
-  (select count(*) from jsonb_object_keys(cafm_wr_data_legacy) as kk(key) where key not in (select unnest(array['AcceptanceGates', 'ActiveFreezeName', 'Activity', 'ActualCostEur', 'AssignedCraftpersonIds', 'AssignedRoles', 'AssignedUserIds', 'Attachments', 'ChecklistCompleted', 'ChecklistHistory', 'ChecklistIncompleteOverride', 'ChecklistInstances', 'ChecklistResults', 'ChecklistStandardCode', 'ChecklistSteps', 'ClosedAt', 'CompletedAt', 'CostType', 'CraftpersonAssignments', 'CraftpersonLabor', 'CreatedBy', 'CreatedDate', 'DESCRIPTION', 'Description', 'DowntimeMinutes', 'DueDate', 'ESAWorkType', 'EquipmentCodes', 'EscalatedToLJ_WR_ID', 'EstimatedCostEur', 'ExpectedHours', 'FreezeEndDate', 'FreezeReason', 'FreezeStartDate', 'FreezeStartedAt', 'Helper_SortUrgency', 'IntakeChannel', 'IsFrozen', 'JobID', 'LevelName', 'MarginDate', 'MobileWorkSessions', 'OpenedByName', 'OpenedByPersonId', 'OpenedByRole', 'OriginatingFJ_WR_ID', 'PM_CycleKey', 'ParentPM_WR_ID', 'Percentage', 'ProblemLocation', 'ProcessTrack', 'QA_AuditStatus', 'QA_CompletionDate', 'QA_InspectedBy', 'QA_InspectedDate', 'QA_SelectionMode', 'ReopenCount', 'ReopenedHistory', 'RequestorDepartment', 'RequestorEmail', 'RequestorName', 'RequestorPhone', 'RequiresDrawingUpdate', 'RequiresInventoryUpdate', 'RequiresSAT', 'RoomCode', 'Satisfaction', 'ScheduleId', 'SiteId', 'SlaDueAt', 'SlaMarginAt', 'SlaStartAt', 'SlaTargetLabel', 'StageHistory', 'StartDate', 'StartDateTBD', 'StartDate_DateToPerform', 'StepAuditLogs', 'TimeLogs', 'TotalTimeMinutes', 'TradeId', 'TradeName', 'UpdatedAt', 'Urgency', 'UrgencyCode', 'WR_ID', 'WR_Type', 'WorkRequestStatus', 'WorkRequestSubstatus', 'absorbedFrequencies', 'bl_id', 'freezeAcknowledged', 'laborEntries', 'pmFrequency', 'pmsId', 'qaStagedVerdict', 'roughScopeNotes', 'suppressionGroupName', 'targetKey', 'targetType', 'timeSessions', 'todoSteps', 'updatedAt']::text[]))) > 0;
-select count(*) as deleted_work_requests_unknown_keys from public.deleted_work_requests where
-  (select count(*) from jsonb_object_keys(cafm_dwr_data_legacy) as kk(key) where key not in (select unnest(array['AcceptanceGates', 'ActiveFreezeName', 'Activity', 'ActualCostEur', 'AssignedCraftpersonIds', 'AssignedRoles', 'AssignedUserIds', 'Attachments', 'ChecklistCompleted', 'ChecklistHistory', 'ChecklistIncompleteOverride', 'ChecklistInstances', 'ChecklistResults', 'ChecklistStandardCode', 'ChecklistSteps', 'ClosedAt', 'CompletedAt', 'CostType', 'CraftpersonAssignments', 'CraftpersonLabor', 'CreatedBy', 'CreatedDate', 'DESCRIPTION', 'Description', 'DowntimeMinutes', 'DueDate', 'ESAWorkType', 'EquipmentCodes', 'EscalatedToLJ_WR_ID', 'EstimatedCostEur', 'ExpectedHours', 'FreezeEndDate', 'FreezeReason', 'FreezeStartDate', 'FreezeStartedAt', 'Helper_SortUrgency', 'IntakeChannel', 'IsFrozen', 'JobID', 'LevelName', 'MarginDate', 'MobileWorkSessions', 'OpenedByName', 'OpenedByPersonId', 'OpenedByRole', 'OriginatingFJ_WR_ID', 'PM_CycleKey', 'ParentPM_WR_ID', 'Percentage', 'ProblemLocation', 'ProcessTrack', 'QA_AuditStatus', 'QA_CompletionDate', 'QA_InspectedBy', 'QA_InspectedDate', 'QA_SelectionMode', 'ReopenCount', 'ReopenedHistory', 'RequestorDepartment', 'RequestorEmail', 'RequestorName', 'RequestorPhone', 'RequiresDrawingUpdate', 'RequiresInventoryUpdate', 'RequiresSAT', 'RoomCode', 'Satisfaction', 'ScheduleId', 'SiteId', 'SlaDueAt', 'SlaMarginAt', 'SlaStartAt', 'SlaTargetLabel', 'StageHistory', 'StartDate', 'StartDateTBD', 'StartDate_DateToPerform', 'StepAuditLogs', 'TimeLogs', 'TotalTimeMinutes', 'TradeId', 'TradeName', 'UpdatedAt', 'Urgency', 'UrgencyCode', 'WR_ID', 'WR_Type', 'WorkRequestStatus', 'WorkRequestSubstatus', 'absorbedFrequencies', 'bl_id', 'freezeAcknowledged', 'laborEntries', 'pmFrequency', 'pmsId', 'qaStagedVerdict', 'roughScopeNotes', 'suppressionGroupName', 'targetKey', 'targetType', 'timeSessions', 'todoSteps', 'updatedAt']::text[]))) > 0;
+  (select jsonb_object_agg(key, value) from jsonb_each(cafm_dwr_data_legacy) where value is distinct from 'null'::jsonb and key not in ('levelName','roomCode'))
+       || coalesce((select jsonb_build_object('LevelName', value) from jsonb_each(cafm_dwr_data_legacy) where key = 'levelName' and (cafm_dwr_data_legacy ->> 'LevelName') is null), '{}'::jsonb)
+       || coalesce((select jsonb_build_object('RoomCode', value) from jsonb_each(cafm_dwr_data_legacy) where key = 'roomCode' and (cafm_dwr_data_legacy ->> 'RoomCode') is null), '{}'::jsonb);
+-- 9d. Key universe: no row carries keys outside the known 105-key set (V135.1: lists any offender by name). Expected: zero rows per table.
+select 'work_requests' as table_name, s.key, s.n from (select kk.key, count(*)::int as n from public.work_requests w, jsonb_object_keys(w.cafm_wr_data_legacy) as kk(key)
+   where kk.key not in (select unnest(array['AcceptanceGates', 'ActiveFreezeName', 'Activity', 'ActualCostEur', 'AssignedCraftpersonIds', 'AssignedRoles', 'AssignedUserIds', 'Attachments', 'ChecklistCompleted', 'ChecklistHistory', 'ChecklistIncompleteOverride', 'ChecklistInstances', 'ChecklistResults', 'ChecklistStandardCode', 'ChecklistSteps', 'ClosedAt', 'CompletedAt', 'CostType', 'CraftpersonAssignments', 'CraftpersonLabor', 'CreatedBy', 'CreatedDate', 'DESCRIPTION', 'Description', 'DowntimeMinutes', 'DueDate', 'ESAWorkType', 'EquipmentCodes', 'EscalatedToLJ_WR_ID', 'EstimatedCostEur', 'ExpectedHours', 'FreezeEndDate', 'FreezeReason', 'FreezeStartDate', 'FreezeStartedAt', 'Helper_SortUrgency', 'IntakeChannel', 'IsFrozen', 'JobID', 'LevelName', 'MarginDate', 'MobileWorkSessions', 'OpenedByName', 'OpenedByPersonId', 'OpenedByRole', 'OriginatingFJ_WR_ID', 'PM_CycleKey', 'ParentPM_WR_ID', 'Percentage', 'ProblemLocation', 'ProcessTrack', 'QA_AuditStatus', 'QA_CompletionDate', 'QA_InspectedBy', 'QA_InspectedDate', 'QA_SelectionMode', 'ReopenCount', 'ReopenedHistory', 'RequestorDepartment', 'RequestorEmail', 'RequestorName', 'RequestorPhone', 'RequiresDrawingUpdate', 'RequiresInventoryUpdate', 'RequiresSAT', 'RoomCode', 'Satisfaction', 'ScheduleId', 'SiteId', 'SlaDueAt', 'SlaMarginAt', 'SlaStartAt', 'SlaTargetLabel', 'StageHistory', 'StartDate', 'StartDateTBD', 'StartDate_DateToPerform', 'StepAuditLogs', 'TimeLogs', 'TotalTimeMinutes', 'TradeId', 'TradeName', 'UpdatedAt', 'Urgency', 'UrgencyCode', 'WR_ID', 'WR_Type', 'WorkRequestStatus', 'WorkRequestSubstatus', 'absorbedFrequencies', 'bl_id', 'freezeAcknowledged', 'laborEntries', 'levelName', 'pmFrequency', 'pmsId', 'qaStagedVerdict', 'roomCode', 'roughScopeNotes', 'suppressionGroupName', 'targetKey', 'targetType', 'timeSessions', 'todoSteps', 'updatedAt']::text[])) group by kk.key) s;
+select 'deleted_work_requests' as table_name, s.key, s.n from (select kk.key, count(*)::int as n from public.deleted_work_requests w, jsonb_object_keys(w.cafm_dwr_data_legacy) as kk(key)
+   where kk.key not in (select unnest(array['AcceptanceGates', 'ActiveFreezeName', 'Activity', 'ActualCostEur', 'AssignedCraftpersonIds', 'AssignedRoles', 'AssignedUserIds', 'Attachments', 'ChecklistCompleted', 'ChecklistHistory', 'ChecklistIncompleteOverride', 'ChecklistInstances', 'ChecklistResults', 'ChecklistStandardCode', 'ChecklistSteps', 'ClosedAt', 'CompletedAt', 'CostType', 'CraftpersonAssignments', 'CraftpersonLabor', 'CreatedBy', 'CreatedDate', 'DESCRIPTION', 'Description', 'DowntimeMinutes', 'DueDate', 'ESAWorkType', 'EquipmentCodes', 'EscalatedToLJ_WR_ID', 'EstimatedCostEur', 'ExpectedHours', 'FreezeEndDate', 'FreezeReason', 'FreezeStartDate', 'FreezeStartedAt', 'Helper_SortUrgency', 'IntakeChannel', 'IsFrozen', 'JobID', 'LevelName', 'MarginDate', 'MobileWorkSessions', 'OpenedByName', 'OpenedByPersonId', 'OpenedByRole', 'OriginatingFJ_WR_ID', 'PM_CycleKey', 'ParentPM_WR_ID', 'Percentage', 'ProblemLocation', 'ProcessTrack', 'QA_AuditStatus', 'QA_CompletionDate', 'QA_InspectedBy', 'QA_InspectedDate', 'QA_SelectionMode', 'ReopenCount', 'ReopenedHistory', 'RequestorDepartment', 'RequestorEmail', 'RequestorName', 'RequestorPhone', 'RequiresDrawingUpdate', 'RequiresInventoryUpdate', 'RequiresSAT', 'RoomCode', 'Satisfaction', 'ScheduleId', 'SiteId', 'SlaDueAt', 'SlaMarginAt', 'SlaStartAt', 'SlaTargetLabel', 'StageHistory', 'StartDate', 'StartDateTBD', 'StartDate_DateToPerform', 'StepAuditLogs', 'TimeLogs', 'TotalTimeMinutes', 'TradeId', 'TradeName', 'UpdatedAt', 'Urgency', 'UrgencyCode', 'WR_ID', 'WR_Type', 'WorkRequestStatus', 'WorkRequestSubstatus', 'absorbedFrequencies', 'bl_id', 'freezeAcknowledged', 'laborEntries', 'levelName', 'pmFrequency', 'pmsId', 'qaStagedVerdict', 'roomCode', 'roughScopeNotes', 'suppressionGroupName', 'targetKey', 'targetType', 'timeSessions', 'todoSteps', 'updatedAt']::text[])) group by kk.key) s;
+-- 9d2. Casing sanity: rows carrying both casings of an alias pair with different values. Expected: zero rows per table/pair.
+select 'work_requests' as table_name, 'LevelName/levelName' as pair, count(*)::int as conflicting from public.work_requests
+ where (cafm_wr_data_legacy ? 'LevelName') and (cafm_wr_data_legacy ? 'levelName') and (cafm_wr_data_legacy->>'LevelName') is distinct from (cafm_wr_data_legacy->>'levelName');
+select 'work_requests' as table_name, 'RoomCode/roomCode' as pair, count(*)::int as conflicting from public.work_requests
+ where (cafm_wr_data_legacy ? 'RoomCode') and (cafm_wr_data_legacy ? 'roomCode') and (cafm_wr_data_legacy->>'RoomCode') is distinct from (cafm_wr_data_legacy->>'roomCode');
+select 'deleted_work_requests' as table_name, 'LevelName/levelName' as pair, count(*)::int as conflicting from public.deleted_work_requests
+ where (cafm_dwr_data_legacy ? 'LevelName') and (cafm_dwr_data_legacy ? 'levelName') and (cafm_dwr_data_legacy->>'LevelName') is distinct from (cafm_dwr_data_legacy->>'levelName');
+select 'deleted_work_requests' as table_name, 'RoomCode/roomCode' as pair, count(*)::int as conflicting from public.deleted_work_requests
+ where (cafm_dwr_data_legacy ? 'RoomCode') and (cafm_dwr_data_legacy ? 'roomCode') and (cafm_dwr_data_legacy->>'RoomCode') is distinct from (cafm_dwr_data_legacy->>'roomCode');
 -- 9e. Grants: service_role has exactly SELECT,INSERT,UPDATE,DELETE on both live tables;
 --     anon/authenticated have none; backups have none and RLS on.
 select table_name, grantee, string_agg(privilege_type, ',' order by privilege_type) from information_schema.role_table_grants
