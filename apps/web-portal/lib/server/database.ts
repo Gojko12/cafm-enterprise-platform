@@ -64,9 +64,17 @@ export async function resolveBackend(): Promise<Backend> {
   }
 }
 
+// V133 (Section 182): every Supabase call gets a bounded AbortSignal timeout (long
+// enough for the legacy big full-state RPC) so a hung gateway can never hold a
+// request - or the site's advisory save lock - forever. CAFM_SUPABASE_TIMEOUT_MS
+// overrides the 120 s default. The single 502/503/504 retry in
+// supabaseRequestWithRetry and the V129 409 -> null rule are unchanged.
+const SUPABASE_TIMEOUT_MS = Math.max(1000, Number(process.env.CAFM_SUPABASE_TIMEOUT_MS ?? 120000));
+
 export async function supabaseRequest(storage: SupabaseBackend, query: string, init: RequestInit = {}) {
   const response = await fetch(`${storage.url}${query}`, {
     ...init,
+    signal: init.signal ?? AbortSignal.timeout(SUPABASE_TIMEOUT_MS),
     headers: { apikey: storage.key, Authorization: `Bearer ${storage.key}`, "Content-Type": "application/json", Prefer: "return=representation", ...init.headers },
     cache: "no-store",
   });
@@ -79,6 +87,9 @@ export async function supabaseRequest(storage: SupabaseBackend, query: string, i
     const body = await response.text();
     // SQLSTATE 40001 from cafm_save_state surfaces as a conflict, whatever HTTP status the gateway picked.
     if (body.includes("State has changed; reload and resolve the conflict.")) return null;
+    // V133 (Section 182): the partial RPC's try-lock raises 55P03 "cafm save lock busy"
+    // when another save holds the site lock; mapped to a retryable 503 on the route.
+    if (body.includes("cafm save lock busy")) throw Object.assign(new Error(`Supabase CAFM state request failed (503): ${body}`), { status: 503, body });
     // V125 (Section 174): keep the rooms_pkey body on the thrown error (same
     // detection pattern as the revision conflict) so the route can translate it
     // into the readable room-code message.

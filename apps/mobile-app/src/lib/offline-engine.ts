@@ -2,6 +2,8 @@ import { getDB } from "./db.js";
 import { BaseWorkRequest, Building, Floor, Room, Equipment, SiteId } from "@cafm/shared-schema";
 import { getKnownRevision, loadKnownRevisions, pushWorkRequestDelta, stable, synchronizePortal } from "./portal-sync";
 import { syncLog } from "./sync-delta-push";
+// V133 (Section 182): 409 rebase for the delta fast path (re-read, merge, retry at the new revision).
+import { rebaseDeltaPush } from "./sync-rebase";
 
 /**
  * Generate UUID v4
@@ -511,7 +513,8 @@ export class OfflineEngine {
       return payload;
     });
     const mutationIds = pending.map((item) => item.QueueId);
-    await pushWorkRequestDelta(this.site, this.person, revision, wrs, mutationIds);
+    await pushWorkRequestDelta(this.site, this.person, revision, wrs, mutationIds, undefined,
+      (fresh, pendingWrs) => rebaseDeltaPush(this.site, this.person, fresh, pendingWrs));
     syncLog("info", "delta fast path applied, queue marked synced", { wrs: [...byWr.keys()], items: pending.length, photos: photos.length });
     // Same bookkeeping as the full path: mark the queue items and photos SYNCED and stamp lastSyncTime.
     const syncedAt = new Date().toISOString();

@@ -106,6 +106,8 @@ export async function request(site: SiteId, person: string, method: "GET" | "POS
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       "X-CAFM-Site-Id": site || "02-ESOC",
       "X-CAFM-Person": person,
+      // V133 (Section 182): source attribution - the route records source=mobile on the sync-log row.
+      "X-CAFM-Client": "mobile",
       ...(knownRevision ? { "X-CAFM-Revision": String(knownRevision) } : {}),
       ...(body ? { "Content-Type": "application/json" } : {}),
     },
@@ -220,7 +222,8 @@ function mergeChangedArray(field: string, base: unknown[], current: unknown[], l
   return merged;
 }
 
-function mergeLocalWorkRequestChanges(server: BaseWorkRequest, base: BaseWorkRequest, local: BaseWorkRequest): BaseWorkRequest {
+// V133 (Section 182): exported for ./sync-rebase (the 409 rebase helper).
+export function mergeLocalWorkRequestChanges(server: BaseWorkRequest, base: BaseWorkRequest, local: BaseWorkRequest): BaseWorkRequest {
   const next: Record<string, unknown> = { ...server };
   const baseRecord = base as unknown as Record<string, unknown>;
   const localRecord = local as unknown as Record<string, unknown>;
@@ -240,7 +243,8 @@ function mergeLocalWorkRequestChanges(server: BaseWorkRequest, base: BaseWorkReq
   });
 }
 
-function findServerWorkRequest(state: State, local: BaseWorkRequest): BaseWorkRequest | undefined {
+// V133 (Section 182): exported for ./sync-rebase (the 409 rebase helper).
+export function findServerWorkRequest(state: State, local: BaseWorkRequest): BaseWorkRequest | undefined {
   return state.workRequests.find((item) => item.SiteId === local.SiteId && item.WR_ID === local.WR_ID) ??
     (local.JobID ? state.workRequests.find((item) => item.SiteId === local.SiteId && item.JobID === local.JobID) : undefined);
 }
@@ -280,9 +284,7 @@ async function synchronizePortalOnce(
   db: IDBPDatabase<MobileAppDB>, site: SiteId, person: string,
   queued: SyncQueueEntry[], photos: OfflinePhotoQueueEntry[], signal?: AbortSignal,
 ) {
-  // V96 (Section 146): classify the queue from LOCAL data only and persist FAILED
-  // marks BEFORE any server contact, so a backend outage can no longer keep
-  // undrainable items PENDING (the badge drops and the reasons stay visible).
+  // V96 (Section 146): classify the queue from LOCAL data only and persist FAILED marks BEFORE any server contact.
   const localRequests = await db.getAll("workRequests");
   const localById = new Map(localRequests.map((item) => [item.WR_ID, item]));
   const { selected, selectedPhotos, failedEntries, failedMessages, undrainable } = classifyQueuedItems(localById, site, queued, photos);
@@ -308,6 +310,8 @@ async function synchronizePortalOnce(
     return { synced: 0, failed: failedEntries.size + undrainable, pending: 0, lastSyncTime: new Date().toISOString() };
   }
   if (response.unchanged) {
+    // V133 (Section 182): one drawer line per poll so a device's pickup behavior is visible.
+    syncLog("info", "poll: unchanged", { site, actor: person, revision: response.revision });
     return { synced: 0, failed: failedEntries.size + undrainable, pending: drainable, lastSyncTime: new Date().toISOString() };
   }
   // V126 (Section 175): idle poll detected a revision change inside the log
@@ -317,7 +321,8 @@ async function synchronizePortalOnce(
     const from = knownRevisions.get(site) ?? 0;
     await applyDeltaRead(db, site, response.revision, response.delta);
     knownRevisions.set(site, response.revision);
-    syncLog("info", "delta read applied", { from, to: response.revision, kinds: response.delta.changedKinds, wrs: response.delta.changedWrIds.length });
+    // V133 (Section 182): one-line delta event with from/to/WR count, actor and revision.
+    syncLog("info", `delta read applied (from ${from}, to ${response.revision}, ${response.delta.changedWrIds.length} wrs)`, { site, actor: person, revision: response.revision, kinds: response.delta.changedKinds });
     return { synced: 0, failed: failedEntries.size + undrainable, pending: drainable, lastSyncTime: new Date().toISOString() };
   }
   // An incomplete delta (a changed kind too big for the envelope) or an
@@ -338,6 +343,8 @@ async function synchronizePortalOnce(
   if (!response.state) throw new Error("The portal did not initialize this site. Retry synchronization.");
   knownRevisions.set(site, response.revision);
   const state = response.state;
+  // V133 (Section 182): full-sync drawer line with actor, revision and WR count.
+  syncLog("info", "full sync", { site, actor: person, to: response.revision, wrs: state.workRequests.length });
   if (state.buildings.some((item) => item.SiteId !== site) ||
       state.floors.some((item) => item.SiteId !== site) ||
       state.rooms.some((item) => item.SiteId !== site) ||
@@ -582,6 +589,8 @@ async function synchronizePortalOnce(
   if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("cafm-audit-sync", { detail: site }));
   const pending = pendingNow.filter((item) => item.SyncStatus === "PENDING" && !confirmed.has(item.QueueId)).length +
     pendingPhotosNow.filter((item) => item.SyncStatus === "PENDING" && !confirmedPhotos.has(item.QueueId)).length;
+  // V133 (Section 182): queue-drain drawer line.
+  if (pending === 0 && drainable > 0) syncLog("info", "queue drained", { site, actor: person, revision: knownRevisions.get(site) ?? response.revision, items: drainable });
   return {
     synced: selected.filter((item) => applied.has(item.QueueId)).length +
       selectedPhotos.filter((item) => applied.has(item.QueueId)).length,

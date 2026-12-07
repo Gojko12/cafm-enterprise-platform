@@ -33,6 +33,12 @@ export async function saveSitePartial(
   newRevision: number,
   state: Record<string, unknown>,
   logEntry: SaveLogEntry,
+  // V133 (Section 182): attribution for the sync-log row - actor identity and
+  // source (web|mobile|script). Sent as p_actor/p_source; on a pre-V133 database
+  // (9-arg RPC not pasted yet) the call 404s and the legacy full-save fallback
+  // below runs instead, so deploy order is safe in both directions.
+  actor = "unknown",
+  source = "unknown",
 ): Promise<unknown> {
   // workRequests is the huge kind (~2 MB): on incremental saves send only the changed /
   // added WR records as p_wr_rows and the removed ids as p_wr_deleted instead of the whole
@@ -56,6 +62,8 @@ export async function saveSitePartial(
         p_sync_log: logEntry,
         p_wr_rows: wrRows,
         p_wr_deleted: wrSplit ? logEntry.deletedWrIds : null,
+        p_actor: actor,
+        p_source: source,
       }),
     });
   } catch (error) {

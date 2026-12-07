@@ -5,6 +5,10 @@ import path from "node:path";
 import { loadSupabaseRaw, persistenceError, replaceDatabase, resolveBackend, supabaseRequest, type Backend } from "@/lib/server/database";
 
 import { saveSitePartial } from "@/lib/server/partial-save";
+// V133 (Section 182): read-side cache (per-instance, keyed by the revision
+// signature) and the one-line-per-write [cafm-save] / [cafm-save-conflict] loggers.
+import { fetchRevisionRows, getCachedDatabase, noteSiteSaved, setCachedDatabase, signatureOf, type RevisionRow } from "@/lib/server/state-cache";
+import { conflictLogLine, requestSource, saveLogLine } from "@/lib/server/save-log";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 // Bypass Next's optimized barrel cache, which can retain an outdated export table.
@@ -385,9 +389,7 @@ function validateSite(state: z.infer<typeof stateSchema>, site: string): string 
   if (state.users.some((user) => !Array.isArray(user.AssignedSiteIds) || user.AssignedSiteIds.length !== 1 || user.AssignedSiteIds[0] !== site)) return "users";
   // A BIM link may point at equipment that is not created yet; only the building-scoped key shape is enforced.
   if (state.bimElementLinks && Object.entries(state.bimElementLinks).some(([key, link]) => !key.startsWith(`${link.buildingId}:`))) return "bimElementLinks";
-  // V125 (Section 174): room codes are unique per SITE (rooms_pkey is
-  // (site_id, room_code)); a duplicate would kill the save with the raw DB
-  // error, so reject it here with the readable message BEFORE the save.
+  // V125 (Section 174): room codes are unique per SITE (rooms_pkey); a duplicate would kill the save with the raw DB error, so reject it here BEFORE the save.
   const roomConflict = duplicateRoomMessage(state.rooms, site);
   if (roomConflict) return roomConflict;
   return null;
@@ -395,9 +397,16 @@ function validateSite(state: z.infer<typeof stateSchema>, site: string): string 
 
 
 // V105 (Section 155): backend resolution, the Supabase PostgREST transport, atomic file replacement and the error mapping now live in lib/server/database.ts (the WP-3 database seam: a future PgAdapter implements the same interface without touching this route).
-async function load(storage: Backend): Promise<StoredDatabase> {
+async function load(storage: Backend, revisionRows?: RevisionRow[]): Promise<StoredDatabase> {
   if (storage.kind === "supabase") {
-    return { database: databaseSchema.parse(await loadSupabaseRaw(storage)), version: null };
+    // V133 (Section 182): the revision rows are the cache signature; a hit skips the full load.
+    const rows = revisionRows ?? await fetchRevisionRows(storage);
+    const signature = signatureOf(rows);
+    const hit = getCachedDatabase(signature);
+    if (hit) return { database: hit as Database, version: null };
+    const database = databaseSchema.parse(await loadSupabaseRaw(storage));
+    setCachedDatabase(signature, database as unknown as Parameters<typeof setCachedDatabase>[1]);
+    return { database, version: null };
   }
   try {
     return { database: databaseSchema.parse(JSON.parse(await readFile(storage.filename, "utf8"))), version: null };
@@ -423,21 +432,20 @@ export async function GET(request: Request) {
     await refreshSyncControl(storage, site);
     // V94 fast path: an idle client that offers its current revision gets the tiny
     // unchanged envelope without reading the multi-megabyte state blocks at all.
+    let revisionRows: RevisionRow[] | undefined;
     if (storage.kind === "supabase") {
+      // V133 (Section 182): one cheap revision query serves the fast path AND the cache signature.
+      revisionRows = await fetchRevisionRows(storage);
       const known = Number(request.headers.get("x-cafm-revision"));
-      if (known > 0) {
-        const rows = z.array(z.object({ site_id: z.string().min(1), revision: z.number().int().nonnegative() }))
-          .parse(await supabaseRequest(storage, "/cafm_site_revision?select=site_id,revision") ?? []);
-        const currentRevision = rows.find((row) => row.site_id === site)?.revision;
-        if (currentRevision !== undefined && currentRevision === known) {
-          const unchanged = reply(request, { revision: currentRevision, state: null, unchanged: true });
-          unchanged.headers.set("X-CAFM-Storage", storage.kind);
-          unchanged.headers.set("X-CAFM-Unchanged", "1");
-          return unchanged;
-        }
+      const currentRevision = revisionRows.find((row) => row.site_id === site)?.revision;
+      if (known > 0 && currentRevision !== undefined && currentRevision === known) {
+        const unchanged = reply(request, { revision: currentRevision, state: null, unchanged: true });
+        unchanged.headers.set("X-CAFM-Storage", storage.kind);
+        unchanged.headers.set("X-CAFM-Unchanged", "1");
+        return unchanged;
       }
     }
-    const { database } = await load(storage);
+    const { database } = await load(storage, revisionRows);
     const current = database.sites[site];
     // V104 (Section 154): read-side observe logging; enforcement stays write-only so token-only scripts keep working.
     observeReadActor(request, site, current?.state);
@@ -489,6 +497,7 @@ export async function POST(request: Request) {
   // V125 (Section 174): the state about to be persisted, kept for the catch
   // block so a rooms_pkey DB error can be translated with the exact locations.
   let pendingRooms: z.infer<typeof stateSchema>["rooms"] | undefined;
+  const requestStartedAt = Date.now();
   try {
     const text = await request.text();
     if (Buffer.byteLength(text) > maxBytes) return reply(request, { error: "State exceeds 32 MB." }, 413);
@@ -507,8 +516,12 @@ export async function POST(request: Request) {
     }
     const { database } = await load(storage);
     const current = database.sites[site];
-    // Stage B: resolve either a full-state payload ({ revision, state }) or a delta payload
-    // ({ revision, delta }) onto one validated state so the pipeline below is identical.
+    // V133 (Section 182): actor resolved up front for the [cafm-save-conflict] line; the
+    // rejection check stays below, so a stale payload still answers 409 before 403.
+    const actor = resolveRequestActor(request, site, current?.state, database.sites);
+    const actorName = actor.auditName || actor.actorId;
+    const source = requestSource(request);
+    // Stage B: resolve a full-state or a delta payload onto one validated state.
     let parsed: { data: { revision: number; state: z.infer<typeof stateSchema>; governanceProof?: z.infer<typeof governanceProofSchema> } };
     if (json && typeof json === "object" && !Array.isArray(json) && "delta" in json && !("state" in json)) {
       const delta = deltaPayloadSchema.safeParse(json);
@@ -526,10 +539,11 @@ export async function POST(request: Request) {
       return reply(request, { error: "Admin-only feature permissions are locked." }, 403);
     parsed.data.state = sanitizeStateForSite(parsed.data.state, site);
     const invalidField = validateSite(parsed.data.state, site);
-    // V125: a room-code conflict carries its own full readable message and is
-    // rejected 422-style; every other validation failure stays a 400 field key.
+    // V125: a room-code conflict is rejected 422-style; other validation failures stay a 400 field key.
     if (invalidField) return reply(request, { error: invalidField.startsWith("Room code ") ? invalidField : `State validation failed: ${invalidField}` }, invalidField.startsWith("Room code ") ? 422 : 400);
     if (parsed.data.revision !== (current?.revision ?? 0)) {
+      // V133 (Section 182): one [cafm-save-conflict] line per refused save (no log per read).
+      log.info(conflictLogLine(site, actorName, parsed.data.revision, current?.revision ?? 0), { site }, request);
       return reply(request, { error: "State has changed; reload and resolve the conflict.", revision: current?.revision ?? 0 }, 409);
     }
     const existing = new Set((current?.state.workRequests ?? []).map((wr) => wr.WR_ID));
@@ -557,7 +571,6 @@ export async function POST(request: Request) {
     }
     const merged = forceReset || !current ? parsed.data.state : mergeNewerWorkRequests(current.state, parsed.data.state);
     // V104 (Section 154): the write actor is resolved server-side through the auth adapter; unverified actors are logged until CAFM_STRICT_ACTOR=1 rejects them.
-    const actor = resolveRequestActor(request, site, current?.state, database.sites);
     if (actor.rejection) return reply(request, { error: actor.rejection, details: { site, actorId: actor.actorId } }, 403);
     const { actorId, globalActor } = actor;
     if (current && !forceReset) {
@@ -569,10 +582,7 @@ export async function POST(request: Request) {
     }
     const next = { revision: (current?.revision ?? 0) + 1, state: reconcileAssurance(recordBlueprintRevisions(current?.state, merged, actor.auditName)) };
     pendingRooms = next.state.rooms;
-    // V112 (Section 161): observe-mode strict equipment validation on the state
-    // about to be persisted (the shared-schema EquipmentSchema the mobile app
-    // enforces). Logged, never rejected; enforcement is a one-line flip once
-    // the drift counts stay zero across all sites.
+    // V112 (Section 161): observe-mode strict equipment validation on the state about to be persisted (logged, never rejected).
     const equipmentDrift = observeEquipmentState(next.state);
     if (equipmentDrift.length) log.warn("Equipment schema drift (observe mode)", { site, count: equipmentDrift.length, sample: equipmentDrift.slice(0, 3) }, request);
     if (current && !forceReset) {
@@ -582,27 +592,30 @@ export async function POST(request: Request) {
         return reply(request, { error: violation, details: { site, revision: current.revision, actorId } }, 403);
       }
     }
-    database.sites[site] = next;
-    // V126 (Section 175): append the per-revision change entry to the sync log
-    // (best-effort; a log failure never fails the save). V132 (Section 181): the same
-    // entry also rides the save RPC (p_sync_log) so the row lands in the SAME
-    // transaction as the block writes.
+    // V126/V132: the change entry rides the save RPC (p_sync_log) in the SAME transaction.
+    // V133: the route's best-effort appendSyncLog runs AFTER a successful save so the RPC's
+    // attributed row (actor/source) wins; a log failure never fails the save.
     const logEntry = computeSyncLogEntry(current?.state as Record<string, unknown> | undefined, next.state as Record<string, unknown>, next.revision);
-    appendSyncLog(storage, site, logEntry)
-      .catch((error) => log.warn("Could not append sync change log", { site, revision: next.revision, error: error instanceof Error ? error.message : String(error) }, request));
     if (storage.kind === "supabase") {
-      // V132 (Section 181): per-collection save split - only the changed kinds are sent
-      // (cafm_save_state_partial); on a legacy DB (RPC not pasted yet) saveSitePartial
-      // falls back to the classic full-state cafm_save_state. Either way the save is one
-      // Postgres transaction: revision check, block writes, revision bump. V113 (Section
-      // 162): one bounded retry on gateway blips (502/503/504) stays inside
-      // supabaseRequestWithRetry - double-apply safe because the atomic revision-checked
-      // rpc returns the conflict if the first attempt already committed.
-      const result = await saveSitePartial(storage, site, current?.revision ?? 0, next.revision, next.state as Record<string, unknown>, logEntry);
-      if (!result) return reply(request, { error: "State changed during save; reload and resolve the conflict." }, 409);
+      // V132 (Section 181): only the changed kinds go to cafm_save_state_partial (legacy DB
+      // falls back to the full-state cafm_save_state); one Postgres transaction, one bounded
+      // 502/503/504 retry inside supabaseRequestWithRetry. V133: p_actor/p_source attribution.
+      const saveStartedAt = Date.now();
+      const result = await saveSitePartial(storage, site, current?.revision ?? 0, next.revision, next.state as Record<string, unknown>, logEntry, actorName, source);
+      if (!result) {
+        log.info(conflictLogLine(site, actorName, current?.revision ?? 0, "unknown"), { site }, request);
+        return reply(request, { error: "State changed during save; reload and resolve the conflict." }, 409);
+      }
       const saved = z.object({ revision: z.number().int().positive() }).safeParse(result);
       if (!saved.success) throw new Error("Unexpected response from the CAFM database save function.");
+      // One [cafm-save] line per successful write; adopt the revision into the
+      // read-side cache so the next poll needs no full state load.
+      noteSiteSaved(site, next.revision, next.state);
+      log.info(saveLogLine(site, actorName, source, current?.revision ?? 0, next.revision, logEntry.changedKinds, logEntry.changedWrIds.length + logEntry.deletedWrIds.length, Buffer.byteLength(text), Date.now() - saveStartedAt), { site }, request);
+      appendSyncLog(storage, site, logEntry)
+        .catch((error) => log.warn("Could not append sync change log", { site, revision: next.revision, error: error instanceof Error ? error.message : String(error) }, request));
     } else {
+      database.sites[site] = next;
       temporary = path.join(storage.directory, `cafm-db-${randomUUID()}.tmp`);
       const file = await open(temporary, "wx", 0o600);
       try {
@@ -621,7 +634,17 @@ export async function POST(request: Request) {
     response.headers.set("X-CAFM-Upload-Bytes", String(Buffer.byteLength(text)));
     return response;
   } catch (error) {
-    log.error("Could not persist CAFM state", { error: error instanceof Error ? error.message : String(error) }, request);
+    // V133 (Section 182): the failure line gains site+rpc+ms; lock-busy (55P03 try-lock)
+    // answers a clean 503, a gateway timeout a clean 504 - the save was NOT applied.
+    const failStatus = error instanceof Error && "status" in error ? (error as { status?: unknown }).status : undefined;
+    const failBody = error instanceof Error && "body" in error ? String((error as { body?: unknown }).body ?? "") : "";
+    log.error("Could not persist CAFM state", { site, rpc: "cafm_save_state_partial", ms: Date.now() - requestStartedAt, error: error instanceof Error ? error.message : String(error) }, request);
+    if (failStatus === 503 && failBody.includes("cafm save lock busy")) {
+      return reply(request, { error: "Another save for this site is still running; the state was not changed. Please retry shortly." }, 503);
+    }
+    if (error instanceof Error && error.name === "TimeoutError") {
+      return reply(request, { error: "The database did not answer within the time limit; the save was not applied. Please retry." }, 504);
+    }
     // V125 (Section 174): if the DB still raised rooms_pkey (e.g. a racing
     // writer), translate it to the same readable message, not a generic 500.
     const roomConflict = roomsPkeyConflictMessage(error, pendingRooms);

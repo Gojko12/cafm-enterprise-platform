@@ -1144,3 +1144,127 @@ type-check shows only the pre-existing TableColumns TS2307, vitest 15 passed / 1
 pre-existing WP-7 failed, build-cloud ok (mobile bundle V48 + cafm-mobile-v48),
 CRLF intact. No Supabase write was run; scripts/supabase-v132-partial-save.sql is
 rehearsed and ready for Gregor to paste AFTER the push.
+
+V133 (Section 182) read-side split, true partial save, timeouts, 409 rebase, sync
+visibility. Live evidence 07-12 (UTC): the V132 partial RPC still CARRIED OVER every
+absent kind and delegated to the 4-arg full save, so the DB still read/wrote the full
+~3 MB state per save (gateway 504 blips 07:40/07:42); every request (1 s live-watch
+polls, 15 s mobile polls, every push) loaded the full state, so a phone answer took
+~60 s to appear on web; web pushes were silent on success AND on hang (no AbortSignal,
+no timeout, pg_advisory_xact_lock could queue a site forever); and a 409 retry loop
+that never re-read/rebased livelocked into the stuck banner at 08:23-08:24.
+
+1. DB: scripts/supabase-v133-partial-save.sql rewrites cafm_save_state_partial to write
+   ONLY the kinds present in p_blocks itself, in ONE transaction: try-lock
+   (pg_try_advisory_xact_lock, 55P03 "cafm save lock busy" instead of queueing),
+   revision guard, per-kind typed/blob writes (absent kinds untouched), per-WR
+   p_wr_rows/p_wr_deleted upserts, the sync_log row in the same txn, revision bump.
+   NO delegation on the partial path; the legacy 4-arg cafm_save_state is untouched.
+   Attribution: cafm_sync_log gains actor/source columns (add-if-not-exists, existing
+   rows backfill 'unknown'/'legacy') and the RPC takes p_actor/p_source WITH DEFAULTS
+   'unknown' so the deployed V132 route keeps working before/after the paste. Idempotent,
+   service_role-only EXECUTE. NOT pasted - Gregor pastes AFTER the V133 push. Rehearsed
+   offline on embedded PG (full V44..V132 chain + this file applied twice, 9a-9d +
+   16 behavioral + 3 ACL checks, ALL PASS).
+2. ROUTE read-side: lib/server/state-cache.ts - per-instance in-memory cache keyed by
+   the revision signature (one cheap /cafm_site_revision query per request; single
+   Render instance documented). V126 wire semantics unchanged (unchanged envelope,
+   in-window delta, out-of-window full). noteSiteSaved adopts the new revision after a
+   successful save. Timeouts: every Supabase call gets AbortSignal.timeout
+   (CAFM_SUPABASE_TIMEOUT_MS, default 120 s - long enough for the legacy big RPC); the
+   single 502/503/504 retry and the V129 409->null rule are unchanged; lock-busy maps
+   to a clean retryable 503, a timeout to a clean 504. appendSyncLog now runs AFTER a
+   successful save so the RPC's attributed row wins. One [cafm-save] line per successful
+   write (site/actor/source/rev/kinds/wrs/bytes/ms), [cafm-save-conflict] per refused
+   save, and the failure line gains site+rpc+ms (lib/server/save-log.ts).
+3. WEB store: every push logs start / "push slow, still waiting" at 15 s / "push ok"
+   with duration+revision (lib/push-visibility.ts); on 409 the store re-reads (delta
+   in-window else full), rebases pending edits via the auto-heal merge WITHOUT baseline
+   (server-wins Attachments union, dirty-WR kept), logs "rebased onto revision N,
+   retrying" and only then retries - never re-sends at the same revision
+   (lib/conflict-rebase.ts); a success response that fails processing is UNKNOWN ->
+   re-read, never re-push; "already on the server" changes are detected on the re-read
+   and pending is cleared without double-saving. V132 jittered backoff stays for pacing.
+4. MOBILE: X-CAFM-Client: mobile header (source attribution); the delta fast path
+   rebases on 409 via sync-rebase.ts (re-read, 3-way merge, drop already-landed WRs,
+   adopt the revision without POST when all landed); one-line drawer events for every
+   poll ("poll: unchanged", "delta read applied (from,to,N wrs)", "full sync",
+   "queue drained") with actor+revision. 15 s poll (60 s after failures) unchanged.
+   Mobile V48 -> V49 (sw.js cafm-mobile-v49).
+
+Rehearsal (real dev route + mini-PostgREST gateway + embedded PG, V44..V133 schema):
+V132 R1-R8 re-run ALL PASS; V133 R9-R15 ALL 36 PASS - R9 true partial (only changed
+kinds hit the DB, absent kinds byte-identical, one attributed sync_log row), R10 delta
+read with zero block reads on a warm cache + unchanged/out-of-window paths identical,
+R11 hung gateway -> one clean 504 at ~8 s, next save NOT blocked, R12 push visibility
+lines, R14 409 rebase incl. repeat-fire convergence and the invisible-success case
+(alreadyOnServer, no duplicate POST), R15 attribution web/mobile/legacy + [cafm-save]
+lines verbatim, R13 mobile poll lines present.
+
+Verified: check-code-health passed, tsc clean in web-portal, mobile tsc shows only the
+pre-existing TableColumns TS2307, vitest 15 passed / 12 pre-existing WP-7 failed,
+build-cloud ok (mobile bundle V49 + cafm-mobile-v49), CRLF intact. No Supabase write
+was run; scripts/supabase-v133-partial-save.sql is rehearsed and ready to paste AFTER
+the push.
+
+V133 (Section 182) read-side split, true partial save, timeouts, 409 rebase, sync
+visibility. Live evidence 07-12 (UTC): the V132 partial RPC still CARRIED OVER every
+absent kind and delegated to the 4-arg full save, so the DB still read/wrote the full
+~3 MB state per save (gateway 504 blips 07:40/07:42); every request (1 s live-watch
+polls, 15 s mobile polls, every push) loaded the full state, so a phone answer took
+~60 s to appear on web; web pushes were silent on success AND on hang (no AbortSignal,
+no timeout, pg_advisory_xact_lock could queue a site forever); and a 409 retry loop
+that never re-read/rebased livelocked into the stuck banner at 08:23-08:24.
+
+1. DB: scripts/supabase-v133-partial-save.sql rewrites cafm_save_state_partial to write
+   ONLY the kinds present in p_blocks itself, in ONE transaction: try-lock
+   (pg_try_advisory_xact_lock, 55P03 "cafm save lock busy" instead of queueing),
+   revision guard, per-kind typed/blob writes (absent kinds untouched), per-WR
+   p_wr_rows/p_wr_deleted upserts, the sync_log row in the same txn, revision bump.
+   NO delegation on the partial path; the legacy 4-arg cafm_save_state is untouched.
+   Attribution: cafm_sync_log gains actor/source columns (add-if-not-exists, existing
+   rows backfill to 'unknown'/'legacy') and the RPC takes p_actor/p_source WITH DEFAULTS
+   'unknown' so the deployed V132 route keeps working before/after the paste. Idempotent,
+   service_role-only EXECUTE. NOT pasted - Gregor pastes AFTER the V133 push. Rehearsed
+   offline on embedded PG (full V44..V132 chain + this file applied twice, 9a-9d +
+   16 behavioral + 3 ACL checks, ALL PASS).
+2. ROUTE read-side: lib/server/state-cache.ts - per-instance in-memory cache keyed by
+   the revision signature (one cheap /cafm_site_revision query per request; single
+   Render instance documented). V126 wire semantics unchanged (unchanged envelope,
+   in-window delta, out-of-window full). noteSiteSaved adopts the new revision after a
+   successful save. Timeouts: every Supabase call gets AbortSignal.timeout
+   (CAFM_SUPABASE_TIMEOUT_MS, default 120 s - long enough for the legacy big RPC); the
+   single 502/503/504 retry and the V129 409->null rule are unchanged; lock-busy maps
+   to a clean retryable 503, a timeout to a clean 504. appendSyncLog now runs AFTER a
+   successful save so the RPC attributed row wins. One [cafm-save] line per successful
+   write (site/actor/source/rev/kinds/wrs/bytes/ms), [cafm-save-conflict] per refused
+   save, and the failure line gains site+rpc+ms (lib/server/save-log.ts).
+3. WEB store: every push logs start / "push slow, still waiting" at 15 s / "push ok"
+   with duration+revision (lib/push-visibility.ts); on 409 the store re-reads (delta
+   in-window else full), rebases pending edits via the auto-heal merge WITHOUT baseline
+   (server-wins Attachments union, dirty-WR kept), logs "rebased onto revision N,
+   retrying" and only then retries - never re-sends at the same revision
+   (lib/conflict-rebase.ts); a success response that fails processing is UNKNOWN ->
+   re-read, never re-push; "already on the server" changes are detected on the re-read
+   and pending is cleared without double-saving. V132 jittered backoff stays for pacing.
+4. MOBILE: X-CAFM-Client: mobile header (source attribution); the delta fast path
+   rebases on 409 via sync-rebase.ts (re-read, 3-way merge, drop already-landed WRs,
+   adopt the revision without POST when all landed); one-line drawer events for every
+   poll ("poll: unchanged", "delta read applied (from,to,N wrs)", "full sync",
+   "queue drained") with actor+revision. 15 s poll (60 s after failures) unchanged.
+   Mobile V48 -> V49 (sw.js cafm-mobile-v49).
+
+Rehearsal (real dev route + mini-PostgREST gateway + embedded PG, V44..V133 schema):
+V132 R1-R8 re-run ALL PASS; V133 R9-R15 ALL 36 PASS - R9 true partial (only changed
+kinds hit the DB, absent kinds byte-identical, one attributed sync_log row), R10 delta
+read with zero block reads on a warm cache + unchanged/out-of-window paths identical,
+R11 hung gateway -> one clean 504 at ~8 s, next save NOT blocked, R12 push visibility
+lines, R14 409 rebase incl. repeat-fire convergence and the invisible-success case
+(alreadyOnServer, no duplicate POST), R15 attribution web/mobile/legacy + [cafm-save]
+lines verbatim, R13 mobile poll lines present.
+
+Verified: check-code-health passed, tsc clean in web-portal, mobile tsc shows only the
+pre-existing TableColumns TS2307, vitest 15 passed / 12 pre-existing WP-7 failed,
+build-cloud ok (mobile bundle V49 + cafm-mobile-v49), CRLF intact. No Supabase write
+was run; scripts/supabase-v133-partial-save.sql is rehearsed and ready to paste AFTER
+the push.

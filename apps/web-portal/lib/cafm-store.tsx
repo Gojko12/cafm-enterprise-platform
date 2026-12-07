@@ -21,6 +21,10 @@ import { buildSyncDelta } from "./sync-delta";
 import { PollBackoff, syncLog } from "./sync-log";
 
 import { ConflictBackoff, isConflictError } from "./conflict-backoff";
+// V133 (Section 182): push visibility lines + the 409 rebase - see the two modules.
+import { pushFinish, pushOk, pushStart } from "./push-visibility";
+import { applyConflictRebase } from "./conflict-rebase";
+import { normalizeServerState, pruneLegacyBackups } from "./cafm-store-helpers";
 import { permanentPushFailure } from "./stuck-change";
 import { appendChangeLog, diffChangeLog } from "./change-log";
 import { StuckChangeAlert } from "@/components/common/StuckChangeAlert";
@@ -29,8 +33,7 @@ import { demoResetEnabled } from "./feature-flags";
 export { stateRequest } from "./cafm-state-request";
 export { useActiveUserPermissions } from "./active-user-permissions";
 export { getEffectiveCraftpersonShift } from "./craftperson-shifts";
-// V116 (Section 165): live-watch mode - while watcher components are mounted the
-// revision fast-path poll runs every 1000 ms instead of 2500 ms. Refcounted.
+// V116 (Section 165): live-watch mode - watchers mounted => 1000 ms fast-path polls instead of 2500 ms.
 let liveWatchCount = 0;
 export function setLiveWatch(active: boolean): void {
   liveWatchCount = Math.max(0, liveWatchCount + (active ? 1 : -1));
@@ -41,22 +44,7 @@ export type { DemoData, ExtractedDesk, TradeRoleMapping, SiteRoleMapping } from 
 export { ASSIGNMENT_ROLES, TRADE_ASSIGNMENT_ROLES, SITE_ASSIGNMENT_ROLES, ROLE_LABELS, seedSiteData } from "./demo-seed";
 import { scopeData, withAccessProfileDefaults, seedData, SITE_ASSIGNMENT_ROLES, TRADE_ASSIGNMENT_ROLES } from "./demo-seed";
 const LEGACY_STORAGE_KEYS = ["cafm-demo-data-v23", "cafm-demo-data-v22", "cafm-demo-data-v21", "cafm-demo-data-v20", "cafm-demo-data-v19", "cafm-demo-data-v16", "cafm-demo-data-v15", "cafm-demo-data-v14", "cafm-demo-data-v13", "cafm-demo-data-v12", "cafm-demo-data-v11", "cafm-demo-data-v10", "cafm-demo-data-v9", "cafm-demo-data-v8", "cafm-demo-data-v7", "cafm-demo-data-v6", "cafm-demo-data-v5", "cafm-demo-data-v4", "cafm-demo-data-v3", "cafm-demo-data-v2", "cafm-demo-data-v1"];
-// STORAGE_KEY / PENDING_KEY / BASE_KEY live in ./sync-control (V127 Section 176)
-// so the reload flow can discard exactly the keys the store uses.
-function normalizeServerState(state: DemoData, site: SiteId): DemoData {
-  const remoteData = { ...seedData(), suppressedPmOccurrences: [], auditCampaigns: [], auditFindings: [], auditInspections: [], auditTemplates: [], auditAssurance: { checkpointTemplates: [ahuTemplate], equipmentInspections: [] }, ...state,
-    roleDefinitions: "roleDefinitions" in state ? state.roleDefinitions : undefined,
-    userAccessProfiles: "userAccessProfiles" in state ? state.userAccessProfiles : undefined } as DemoData;
-  return ensureFjSurveys(scopeData(migrateWorkRequestIdsTo10Digits(withAccessProfileDefaults(remoteData, site)), site));
-}
-function pruneLegacyBackups(storage: Storage) {
-  for (let index = storage.length - 1; index >= 0; index--) {
-    const key = storage.key(index);
-    if (key && /^cafm[-_]/i.test(key) && (/backup|prev/i.test(key) || key.startsWith("cafm-demo-legacy-pending:") ||
-      key.startsWith("cafm-demo-base-") && !key.startsWith(`${BASE_KEY}:`))) storage.removeItem(key);
-  }
-}
-
+// STORAGE_KEY / PENDING_KEY / BASE_KEY live in ./sync-control (V127 Section 176).
 function safeStorageSet(key: string, value: string, site: SiteId): boolean {
   const storage = window.localStorage;
   try { storage.setItem(key, value); return true; }
@@ -329,7 +317,8 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
             (offlineEdits.current && (!knownRevision.current || revision.current !== remote.revision));
           if (diverged && normalizedRemote) {
             // Auto-heal: keep local edits, merge newer server records, and let the next push publish the result.
-            const merged = mergeUserEdits(current.current, normalizedRemote, dirtyWrIdsRef.current, dirtyFieldsRef.current, acknowledged.current ? JSON.parse(acknowledged.current) as DemoData : undefined);
+            // V133 (Section 182): no baseline on the rebase path - concurrent changes auto-heal (server-wins Attachments union, dirty-WR kept) instead of throwing.
+            const merged = mergeUserEdits(current.current, normalizedRemote, dirtyWrIdsRef.current, dirtyFieldsRef.current);
             current.current = merged;
             if (active) setData(merged);
           }
@@ -362,7 +351,8 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
           if (sentVersion !== editVersion.current) { schedulePush.current(); return; }
           if (latest.state && latest.revision !== revision.current) {
             const remote = normalizeServerState(latest.state as DemoData, site);
-            outgoing = mergeUserEdits(snapshot, remote, dirtyWrIdsRef.current, dirtyFieldsRef.current, acknowledged.current ? JSON.parse(acknowledged.current) as DemoData : undefined);
+            // V133 (Section 182): rebase merge without baseline - auto-heal, never throw here.
+            outgoing = mergeUserEdits(snapshot, remote, dirtyWrIdsRef.current, dirtyFieldsRef.current);
             serialized = JSON.stringify(outgoing);
             revision.current = latest.revision;
             acknowledged.current = JSON.stringify(remote);
@@ -372,9 +362,20 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
           serialized = JSON.stringify(outgoing);
           // Stage B: push only what changed since the acknowledged server state (full upload before the first ack).
           const deltaBase: unknown = acknowledged.current ? JSON.parse(acknowledged.current) : null;
-          const result = await stateRequest(site, pendingActor.current ?? personRef.current, "POST",
-            deltaBase ? { revision: revision.current, delta: buildSyncDelta(deltaBase, outgoing) } : { revision: revision.current, state: outgoing },
-            pendingActor.current ?? actorIdRef.current);
+          const deltaPayload = deltaBase ? buildSyncDelta(deltaBase, outgoing) : null;
+          const pushBody = deltaPayload ? { revision: revision.current, delta: deltaPayload } : { revision: revision.current, state: outgoing };
+          const pushActor = pendingActor.current ?? personRef.current;
+          // V133 (Section 182): every push is visible - start line, "still waiting" at 15 s, success line with duration + revision.
+          const watch = pushStart(site, pushActor, revision.current, JSON.stringify(pushBody).length, deltaPayload ? Object.keys(deltaPayload.collections) : ["<full>"], deltaPayload ? deltaPayload.workRequests.length : 0);
+          let result: Awaited<ReturnType<typeof stateRequest>>;
+          try {
+            result = await stateRequest(site, pushActor, "POST", pushBody, pendingActor.current ?? actorIdRef.current);
+          } catch (pushError) {
+            pushFinish(watch);
+            throw pushError;
+          }
+          const pushFrom = revision.current;
+          try {
           revision.current = result.revision;
           if (!result.state || typeof result.state !== "object" || !("workRequests" in result.state) || !Array.isArray(result.state.workRequests)) {
             throw new Error("Server returned an invalid saved state.");
@@ -408,6 +409,15 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
           } else {
             localStorage.removeItem(pendingKey);
           }
+          pushOk(watch, result.revision);
+          } catch (processingError) {
+            // V133 (Section 182): the save may have landed but its response could not be processed -
+            // outcome UNKNOWN: adopt nothing, re-read on the next sync, NEVER re-push at the old base.
+            pushFinish(watch);
+            connected.current = false;
+            syncLog("warn", "push response could not be processed after the server save; re-reading, not re-pushing", { site, actor: pushActor, from: pushFrom, to: result.revision, error: processingError instanceof Error ? processingError.message : String(processingError) });
+            throw processingError;
+          }
         } else {
           if (hasUnsavedUserEditsRef.current && serialized === acknowledged.current) {
             hasUnsavedUserEditsRef.current = false;
@@ -429,8 +439,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
             const source = isDelta ? applyDeltaToState(current.current as unknown as Record<string, unknown>, result.delta as StateDelta) : result.state;
             if (!source || typeof source !== "object" || !("workRequests" in source) || !Array.isArray((source as DemoData).workRequests)) throw new Error("Invalid server state.");
             const next = normalizeServerState(source as DemoData, site);
-            // V129 (Section 178): capture the pre-apply revision so the log line's
-            // from/to are honest (from used to print the already-updated revision).
+            // V129 (Section 178): capture the pre-apply revision so the log line's from/to are honest.
             const fromRevision = revision.current;
             revision.current = result.revision;
             syncLog("info", isDelta ? "server revision changed, applying delta read" : "server state applied (full)", { from: fromRevision, to: result.revision, bytes: result.bytes, workRequests: next.workRequests.length, ...(isDelta ? { kinds: (result.delta as StateDelta).changedKinds, wrs: (result.delta as StateDelta).changedWrIds.length } : {}), liveWatch: liveWatchCount > 0 });
@@ -444,8 +453,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
         conflictBackoff.current.reset();
         if (active) setSyncError(null);
       } catch (error) {
-        // V132 (Section 181): jittered backoff + retry cap + one log line per conflict;
-        // the fixed 200 ms re-push livelocked two editing clients with no console trace.
+        // V132 (Section 181): jittered backoff + retry cap + one log line per conflict.
         if (isConflictError(error)) {
           const delay = conflictBackoff.current.next(revision.current);
           if (delay === null) {
@@ -453,6 +461,8 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
             if (active) { setSyncError(null); setStuckChange("State sync kept conflicting; automatic pushes are paused. Reload from the server or discard the stuck changes."); }
             return;
           }
+          // V133 (Section 182): rebase onto the fresh server revision; the re-read clears already-landed changes.
+          await applyConflictRebase({ site, person: personRef.current, active, revision, knownRevision, current, acknowledged, dirtyWrIds: dirtyWrIdsRef, dirtyFields: dirtyFieldsRef, hasUnsaved: hasUnsavedUserEditsRef, pendingActor, pendingKey, baseKey, setData, safeStorageSet: (key, value) => safeStorageSet(key, value, site), normalize: normalizeServerState });
           await new Promise((resolve) => window.setTimeout(resolve, delay));
           connected.current = false;
           if (active) { setSyncError(null); schedulePush.current(0); }
@@ -463,8 +473,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
         backoff.fail();
         syncLog("warn", "state sync failed", { operation: hasUnsavedUserEditsRef.current ? "push" : "poll", revision: revision.current, error: message + context });
         console.error("CAFM state sync failed", { site, person: personRef.current, actorId: actorIdRef.current, revision: revision.current, operation: hasUnsavedUserEditsRef.current ? "push" : "poll", pendingWorkRequests: [...dirtyWrIdsRef.current], pendingFields: [...dirtyFieldsRef.current], error, details: error instanceof StateRequestError ? error.details : undefined });
-        // V54 (Section 104): a permanently rejected push stops the loop and shows the
-        // pause banner with the discard action instead of retrying every poll.
+        // V54 (Section 104): a permanently rejected push shows the pause banner instead of retrying.
         if (hasUnsavedUserEditsRef.current && !stuckRef.current && permanentPushFailure(error)) {
           stuckRef.current = true;
           if (active) { setSyncError(null); setStuckChange(`${message}${context}`); }
@@ -503,8 +512,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
     };
   }, [ready, site, pendingKey, baseKey]);
 
-  // V54 (Section 104): revert to the last saved server state after an unsavable
-  // change paused saving (revision 0 forces the next GET to be a full state).
+  // V54 (Section 104): revert to the last saved server state (revision 0 forces a full GET).
   const discardStuckChanges = () => {
     stuckRef.current = false;
     dirtyWrIdsRef.current.clear();
@@ -545,8 +553,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
       setData(next);
     }
     try {
-      // Stage B: explicit commits (imports, QA actions) also push deltas whenever a server state has
-      // been acknowledged and the commit is not a forceReset; a forceReset keeps sending the full state.
+      // Stage B: explicit commits also push deltas once a server state is acknowledged (forceReset keeps full).
       const commitBase: unknown = !options?.forceReset && acknowledged.current ? JSON.parse(acknowledged.current) : null;
       const result = await stateRequest(site, personRef.current, "POST",
         commitBase
@@ -599,10 +606,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
   };
 
   const reset = () => {
-    // V103 (Section 153): the seed-overwriting demo reset is disabled unless the
-    // build opts in (NEXT_PUBLIC_CAFM_ENABLE_DEMO_RESET=1, never set in production
-    // profiles); the server additionally refuses force-reset POSTs unless
-    // CAFM_ALLOW_DEMO_RESET=1. The old hard-coded reset password is gone.
+    // V103 (Section 153): demo reset needs the build opt-in AND CAFM_ALLOW_DEMO_RESET=1.
     if (!demoResetEnabled) { setSyncError("Demo reset is disabled on this build."); return; }
     const secret = window.prompt("Type RESET to replace the site data with demo seed data:");
     if (secret !== "RESET") return;
@@ -617,9 +621,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
     });
   };
 
-  // V93 (Section 143): safe replacement for the removed Reset Demo Data
-  // button. Discards the local pending edits and cache for this site and
-  // reloads the page, which re-hydrates straight from the saved server state.
+  // V93 (Section 143): discards local pending edits/cache for this site and reloads from the server state.
   const reloadFromServer = () => {
     if (!window.confirm(`Discard this browser's unsaved drafts and reload the saved state from the server? Unsaved changes in this tab will be lost.`)) return;
     try {
@@ -656,8 +658,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
       const nextIds = new Set(next.workRequests.map((wr) => wr.WR_ID));
       for (const wr of previous.workRequests) if (!nextIds.has(wr.WR_ID)) dirtyWrIdsRef.current.add(wr.WR_ID);
       const finalNext = workRequests === next.workRequests ? next : { ...next, workRequests };
-      // V62 (Section 112): record important changes into the dedicated change log
-      // inside the SAME atomic setData; rules come from changeLogSettings (SuperAdmin-editable).
+      // V62 (Section 112): record important changes into the change log in the SAME atomic setData.
       const logEntries = diffChangeLog(previous, finalNext, site, personRef.current, now, finalNext.changeLogSettings);
       return logEntries.length ? appendChangeLog(finalNext, logEntries) : finalNext;
     });

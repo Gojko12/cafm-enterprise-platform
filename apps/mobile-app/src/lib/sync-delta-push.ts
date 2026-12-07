@@ -44,6 +44,10 @@ export function getKnownRevision(site: SiteId): number | undefined {
 export async function pushWorkRequestDelta(
   site: SiteId, person: string, revision: number,
   wr: Record<string, unknown> | Record<string, unknown>[], mutationIds: string[], signal?: AbortSignal,
+  // V133 (Section 182): 409 rebase callback - re-reads the server state and rebases the
+  // pending WRs onto the fresh revision; returns null when everything already landed
+  // (caller adopts the revision, no re-POST). Without it, the legacy single retry below runs.
+  rebase?: (freshRevision: number, wrs: Record<string, unknown>[]) => Promise<{ revision: number; wrs: Record<string, unknown>[] } | null>,
 ): Promise<number> {
   const wrs = (Array.isArray(wr) ? wr : [wr]).filter((item) => !!item && typeof item === "object");
   // V117 (Section 166): a 409 reply carries the server current revision - retry once
@@ -65,6 +69,18 @@ export async function pushWorkRequestDelta(
       if (attempt === 0 && error instanceof SyncRequestError && error.status === 409) {
         const fresh = (error.details as { revision?: unknown } | undefined)?.revision;
         if (typeof fresh === "number" && Number.isInteger(fresh) && fresh >= 0) {
+          if (rebase) {
+            // V133 (Section 182): re-read + rebase onto the fresh revision BEFORE retrying -
+            // never re-send the same payload at the same revision.
+            const rebased = await rebase(fresh, body.delta.workRequests);
+            if (rebased === null) {
+              knownRevisions.set(site, fresh);
+              return fresh; // everything already on the server; pending cleared by the caller
+            }
+            body.revision = rebased.revision;
+            body.delta.workRequests = rebased.wrs;
+            continue;
+          }
           syncLog("info", "delta push 409, retrying with server revision", { site, fresh });
           body.revision = fresh;
           continue;
