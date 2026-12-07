@@ -1449,3 +1449,31 @@ V134.1 15/15 + battery A-E PASS on the migrated replica.
 
 Verified: check-code-health passed, typecheck clean, build-cloud ok, CRLF intact.
 No push, no Supabase write by Code.
+
+V136 (Section 185) concurrent-save black hole: mitigation + observability. WEB-ONLY;
+no SQL, no schema change, mobile stays V49 (sw.js untouched), shared-schema
+untouched (no rebuild needed).
+
+- scripts/cafm-battery.mjs: pushWithRebase now also retries transient 503/504 and
+  fetch-level network errors (~2 s wait, fresh base re-read, max 3 per push plus
+  the 6-attempt rebase loop); report adds "transient retries (503/504/network): N"
+  + per-rescued-push lines; same-base-retry invariant stays 0.
+- route.ts: phase tracker (control-read / state-load / save-rpc) replaces the
+  hardcoded rpc field in the "Could not persist CAFM state" line; line gains
+  phase + phaseMs. Client responses unchanged. Line cap held at 665 by moving
+  logic into the new module and collapsing comments.
+- lib/server/save-guard.ts (NEW): createPhaseTracker, saveRpcTimeoutMs
+  (CAFM_SAVE_RPC_TIMEOUT_MS default 45000 clamped [1000, general]), per-site
+  in-process save queue (acquireSiteSave/withSiteSaveQueue, CAFM_SITE_SAVE_QUEUE_MS
+  default 60 s, clean 503 on wait expiry, release in finally incl. error paths).
+  DB try-lock remains the authority; queue is trigger removal, not correctness.
+- database.ts + partial-save.ts: save RPCs (partial + legacy cafm_save_state
+  fallback) get signal AbortSignal.timeout(SAVE_RPC_TIMEOUT_MS); reads keep the
+  general CAFM_SUPABASE_TIMEOUT_MS (120 s default).
+
+Rehearsals R31-R35 (offline stack + fault-injection gateway): 16/16 PASS;
+R34 regression: V133 36/36, V134 20/20, V134.1 15/15, V135 R29 21/21.
+Root cause of the black hole remains OPEN by design; the phase line will name it.
+
+Verified: check-code-health passed, typecheck clean in web-portal, build-cloud ok,
+CRLF intact. No push, no Supabase write, no SQL file changed, mobile untouched.

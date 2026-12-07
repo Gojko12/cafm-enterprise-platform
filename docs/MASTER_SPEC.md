@@ -2917,3 +2917,57 @@ Rehearsed offline (embedded PG + mini-PostgREST + real route): fixtures a-f PASS
 (Pascal-only, camel-only, both-equal, both-different aborts, unknown-key aborts naming
 the key, idempotent 2x, route save round-trip with camelCase + PascalCase precedence);
 R29 21/21, R30 regression V133 36/36 + V134 20/20 + V134.1 15/15 + battery green.
+
+## Section 185: concurrent-save black hole — mitigation + observability (V136, mobile V49 unchanged)
+
+Evidence (live, two battery runs, Render logs): under truly concurrent same-site
+pushes, 3 of 4 losing save RPCs never answered for the full 120 s AbortSignal
+(`ms=123309` "Could not persist CAFM state" lines at 13:37:37Z / 13:40:04Z); run 2
+showed the designed 409-rebase path working (D PASS) but E2 lost one edit with a
+504. Single-threaded saves are healthy (~174-199 ms on the typed DB). No data
+corruption ever: a hung request applies nothing.
+
+ROOT CAUSE STATUS: NOT identified. NOT the Render router, NOT the V133 try-lock
+(55P03 fails fast -> 503), NOT a gateway 504 (surfaces as 500). One Supabase/
+PostgREST call per losing request simply never answers, only under truly
+concurrent same-site pushes. V136 does NOT claim a fix — it bounds the blast
+radius and instruments the location:
+
+1. BATTERY RETRIES TRANSIENTS (scripts/cafm-battery.mjs): on 503/504 or a
+   fetch-level network error the push waits ~2 s, re-reads the fresh base and
+   retries (max 3 transient retries per push, in addition to the 6-attempt
+   rebase loop). The report prints `transient retries (503/504/network): N` plus
+   one rescued-push line each; the `same-base retries after a 409: 0` invariant is
+   preserved (every retry re-reads first). D/E2 now measure convergence, not luck.
+2. PHASE LOGGING (route.ts + lib/server/save-guard.ts): the failure line no longer
+   hardcodes rpc="cafm_save_state_partial"; it carries phase (control-read |
+   state-load | save-rpc) + phaseMs + total ms, so the next black hole names its
+   location in one paste. Client-facing statuses/messages unchanged.
+3. SAVE-RPC BUDGET (database.ts + partial-save.ts): CAFM_SAVE_RPC_TIMEOUT_MS,
+   default 45000, clamped to [1000, CAFM_SUPABASE_TIMEOUT_MS]; ONLY the save RPCs
+   (partial + legacy full-save fallback) get this AbortSignal; reads keep the
+   general 120 s. DB statement_timeout is 30 s and healthy saves ~200 ms, so a
+   black-holed save surfaces its clean retryable 504 in <=45 s, not 123 s. The
+   V113 one-shot gateway-blip retry is unchanged and never double-applies
+   (revision-checked RPC).
+4. PER-SITE IN-PROCESS SAVE QUEUE (lib/server/save-guard.ts): a Map<string,
+   Promise> chain serializes same-site saves inside the single Render instance
+   (wait bound CAFM_SITE_SAVE_QUEUE_MS, default 60 s; on expiry the existing clean
+   503 "Another save for this site is still running..." is returned; released in
+   finally, also on error paths). Effect: the instance never issues two truly
+   concurrent save RPCs for one site; the loser waits ~2 s, then 409s on the
+   revision check and the client rebases — the D-pass path, guaranteed. The DB
+   try-lock (55P03) STAYS the correctness authority for multi-instance futures;
+   the in-process queue is an optimization + trigger removal, NOT correctness.
+   The non-supabase file-lock path is unchanged.
+
+Rehearsals (embedded PG + mini-PostgREST gateway with fault injection + real
+route): R31 transient rescue (route-level 503 via double lock-busy, 504 via hung
+RPC, network via dead port) — rescued on fresh base, edit lands exactly once,
+same-base counter 0. R32 phase lines: save-rpc (phaseMs≈budget) and state-load
+(phaseMs≈general budget) named; no hardcoded rpc string remains. R33 queue: two
+concurrent pushes -> 200+409, rev +1, rebase lands (+2); 100 ms queue wait ->
+clean 503 path; release-on-error verified. R34 regression: V133 36/36, V134 20/20,
+V134.1 15/15, V135 typed-DB R29 21/21 unchanged. R35 end-to-end: full battery A-E
+PASS with one black-holed save RPC rescued by transient retry; error line shows
+phase save-rpc.

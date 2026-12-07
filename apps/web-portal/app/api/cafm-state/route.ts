@@ -11,6 +11,7 @@ import { fetchRevisionRows, getCachedDatabase, invalidateStateCache, noteSiteSav
 // V134 (Section 183): field-level WR patches; whole-record (mobile) deltas translated to patches.
 import { applyDeltaPatches, type PatchDelta } from "@/lib/wr-patches";
 import { conflictLogLine, requestSource, saveLogLine } from "@/lib/server/save-log";
+import { createPhaseTracker, withSiteSaveQueue } from "@/lib/server/save-guard";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 // Bypass Next's optimized barrel cache, which can retain an outdated export table.
@@ -493,19 +494,19 @@ export async function POST(request: Request) {
   if (!authorizeSyncRequest(request)) return reply(request, { error: "The CAFM sync API requires a valid token (CAFM_SYNC_TOKEN)." }, 401);
   let releaseLock: (() => Promise<void>) | undefined;
   let temporary: string | undefined;
-  // V125 (Section 174): the state about to be persisted, kept for the catch
-  // block so a rooms_pkey DB error can be translated with the exact locations.
+  // V125 (Section 174): state kept for the catch block so a rooms_pkey error can name the exact locations.
   let pendingRooms: z.infer<typeof stateSchema>["rooms"] | undefined;
   const requestStartedAt = Date.now();
+  // V136 (Section 185): phase tracker so the failure line names WHERE the time went.
+  const phase = createPhaseTracker(requestStartedAt);
   try {
     const text = await request.text();
     if (Buffer.byteLength(text) > maxBytes) return reply(request, { error: "State exceeds 32 MB." }, 413);
     let json: unknown;
     try { json = JSON.parse(text); } catch { return reply(request, { error: "Invalid JSON." }, 400); }
     const storage = await resolveBackend();
-    // V127 (Section 176): freeze editing fleet-wide within one poll cycle; reads
-    // continue, only saves are refused with a clear reason.
-    const control = await refreshSyncControl(storage, site);
+    // V127 (Section 176): freeze editing fleet-wide within one poll cycle; reads continue, only saves are refused.
+    phase.enter("control-read"); const control = await refreshSyncControl(storage, site);
     if (control.mode === "readonly") {
       return reply(request, { error: `Maintenance mode: editing is paused by the administrator: ${control.message}` }, 409);
     }
@@ -513,10 +514,9 @@ export async function POST(request: Request) {
       releaseLock = (await acquireWriteLock(storage.lockFile)) ?? undefined;
       if (!releaseLock) return reply(request, { error: "Another state write is in progress." }, 503);
     }
-    const { database } = await load(storage);
+    phase.enter("state-load"); const { database } = await load(storage);
     const current = database.sites[site];
-    // V133 (Section 182): actor resolved up front for the [cafm-save-conflict] line; the
-    // rejection check stays below, so a stale payload still answers 409 before 403.
+    // V133 (Section 182): actor resolved up front for the [cafm-save-conflict] line; stale payloads still answer 409 before 403.
     const actor = resolveRequestActor(request, site, current?.state, database.sites);
     const actorName = actor.auditName || actor.actorId;
     const source = requestSource(request);
@@ -594,15 +594,15 @@ export async function POST(request: Request) {
         return reply(request, { error: violation, details: { site, revision: current.revision, actorId } }, 403);
       }
     }
-    // V126/V132/V133: the entry rides the save RPC in the SAME txn; the route's best-effort append
-    // runs AFTER a successful save (V134: ignore-duplicates) so the RPC's attributed truth row wins.
+    // V126/V132/V133: the sync-log entry rides the save RPC in the SAME txn; the best-effort append runs after (V134: ignore-duplicates).
     const logEntry = computeSyncLogEntry(current?.state as Record<string, unknown> | undefined, next.state as Record<string, unknown>, next.revision);
     if (storage.kind === "supabase") {
-      // V132 (Section 181): only the changed kinds go to cafm_save_state_partial (legacy DB
-      // falls back to the full-state cafm_save_state); one Postgres transaction, one bounded
-      // 502/503/504 retry inside supabaseRequestWithRetry. V133: p_actor/p_source attribution.
-      const saveStartedAt = Date.now();
-      const result = await saveSitePartial(storage, site, current?.revision ?? 0, next.revision, next.state as Record<string, unknown>, logEntry, actorName, source);
+      // V132 (Section 181) + V136 (Section 185): only changed kinds go to the partial RPC (legacy DB falls back
+      // to cafm_save_state); the per-site in-process queue serializes same-site saves before the RPC.
+      const saveStartedAt = phase.enter("save-rpc");
+      const queued = await withSiteSaveQueue(site, () => saveSitePartial(storage, site, current?.revision ?? 0, next.revision, next.state as Record<string, unknown>, logEntry, actorName, source));
+      if (queued.busy) return reply(request, { error: "Another save for this site is still running; the state was not changed. Please retry shortly." }, 503);
+      const result = queued.busy ? undefined : queued.value;
       if (!result) {
         log.info(conflictLogLine(site, actorName, current?.revision ?? 0, "unknown"), { site }, request);
         invalidateStateCache();
@@ -637,10 +637,10 @@ export async function POST(request: Request) {
   } catch (error) {
     // V134 (Section 183): ANY failed save invalidates the cache - the next read must come from the DB.
     invalidateStateCache();
-    // V133 (Section 182): the failure line gains site+rpc+ms; lock-busy -> clean 503, timeout -> clean 504.
+    // V133 (Section 182) + V136 (Section 185): the failure line gains site+phase+phaseMs+ms; lock-busy -> 503, timeout -> 504.
     const failStatus = error instanceof Error && "status" in error ? (error as { status?: unknown }).status : undefined;
     const failBody = error instanceof Error && "body" in error ? String((error as { body?: unknown }).body ?? "") : "";
-    log.error("Could not persist CAFM state", { site, rpc: "cafm_save_state_partial", ms: Date.now() - requestStartedAt, error: error instanceof Error ? error.message : String(error) }, request);
+    log.error("Could not persist CAFM state", { site, phase: phase.name, phaseMs: Date.now() - phase.startedAt, ms: Date.now() - requestStartedAt, error: error instanceof Error ? error.message : String(error) }, request);
     if (failStatus === 503 && failBody.includes("cafm save lock busy")) {
       return reply(request, { error: "Another save for this site is still running; the state was not changed. Please retry shortly." }, 503);
     }

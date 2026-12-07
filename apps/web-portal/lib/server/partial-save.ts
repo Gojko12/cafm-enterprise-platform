@@ -13,7 +13,7 @@
 // V57.1 per-kind skip-unchanged guards then avoid rewriting untouched collections).
 // The per-site revision guard, mutation-id dedup (mobileMutationIds rides as a changed
 // kind) and atomicity are therefore all preserved.
-import { supabaseRequestWithRetry, type SupabaseBackend } from "./database";
+import { SAVE_RPC_TIMEOUT_MS, supabaseRequestWithRetry, type SupabaseBackend } from "./database";
 
 export interface SaveLogEntry {
   revision: number;
@@ -52,8 +52,10 @@ export async function saveSitePartial(
     ? (state.workRequests as Record<string, unknown>[]).filter((wr) => logEntry.changedWrIds.includes(String(wr.WR_ID)))
     : null;
   try {
+    // V136 (Section 185): only the save RPC gets the tighter CAFM_SAVE_RPC_TIMEOUT_MS budget.
     return await supabaseRequestWithRetry(storage, "/rpc/cafm_save_state_partial", {
       method: "POST",
+      signal: AbortSignal.timeout(SAVE_RPC_TIMEOUT_MS),
       body: JSON.stringify({
         p_site_id: site,
         p_expected_revision: expectedRevision,
@@ -68,9 +70,11 @@ export async function saveSitePartial(
     });
   } catch (error) {
     if (!isMissingFunction404(error)) throw error;
-    // Legacy database (partial RPC not pasted yet): full-state save, byte-identical contract.
+    // Legacy database (partial RPC not pasted yet): full-state save, byte-identical
+    // contract, same tightened save-RPC budget (V136, Section 185).
     return supabaseRequestWithRetry(storage, "/rpc/cafm_save_state", {
       method: "POST",
+      signal: AbortSignal.timeout(SAVE_RPC_TIMEOUT_MS),
       body: JSON.stringify({
         p_site_id: site,
         p_expected_revision: expectedRevision,

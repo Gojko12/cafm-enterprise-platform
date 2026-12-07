@@ -71,6 +71,13 @@ export async function resolveBackend(): Promise<Backend> {
 // supabaseRequestWithRetry and the V129 409 -> null rule are unchanged.
 const SUPABASE_TIMEOUT_MS = Math.max(1000, Number(process.env.CAFM_SUPABASE_TIMEOUT_MS ?? 120000));
 
+// V136 (Section 185): the SAVE rpc gets its own tighter budget (default 45 s, env
+// CAFM_SAVE_RPC_TIMEOUT_MS), clamped to [1000, SUPABASE_TIMEOUT_MS]. Reads keep the
+// general budget. Rationale: DB statement_timeout is 30 s and healthy saves measure
+// ~200 ms, so a black-holed save must surface its clean retryable 504 in <=45 s
+// instead of 120 s. saveSitePartial passes this as the request's AbortSignal.
+export const SAVE_RPC_TIMEOUT_MS = Math.max(1000, Math.min(Number(process.env.CAFM_SAVE_RPC_TIMEOUT_MS ?? 45000), SUPABASE_TIMEOUT_MS));
+
 export async function supabaseRequest(storage: SupabaseBackend, query: string, init: RequestInit = {}) {
   const response = await fetch(`${storage.url}${query}`, {
     ...init,

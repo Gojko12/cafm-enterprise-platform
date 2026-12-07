@@ -99,14 +99,21 @@ async function apiPost(bodyText) {
   return { status: res.status, ms, bytes: Buffer.byteLength(bodyText), json };
 }
 
-// Push with the client-side rebase loop (what every real client does after V134.1):
-// always re-read the fresh base first; a 409 means somebody else won, so we retry
-// on the NEW revision. The same-base detector counts any attempt that re-sends a
-// revision that was already rejected — that must never happen.
+// Push with the client-side rebase + transient-retry loop (what every real client
+// does after V134.1 / V113): always re-read the fresh base first; a 409 means
+// somebody else won, so we retry on the NEW revision; a transient 503/504 or a
+// fetch-level network error waits ~2 s and retries on the fresh base too (V136,
+// Section 185: the concurrent-save black hole surfaces as exactly those).
+// Bounds: 6 rebase attempts, plus up to 3 transient retries per push.
+// The same-base detector counts any attempt that re-sends a revision that was
+// already rejected — that must never happen (every retry re-reads first).
 let sameBaseRetries = 0;
+let transientRetries = 0;
+const transientLog = [];
 const rejectedRevisions = new Set();
 
 async function pushWithRebase(makeDelta, label) {
+  let transient = 0;
   for (let attempt = 1; attempt <= 6; attempt++) {
     const st = await apiGet();
     if (!st.json || typeof st.json.revision !== "number") throw new Error(`GET did not return a revision (status ${st.status}).`);
@@ -114,12 +121,24 @@ async function pushWithRebase(makeDelta, label) {
     if (rejectedRevisions.has(rev)) sameBaseRetries++;
     const delta = makeDelta(st.json);
     const body = JSON.stringify({ revision: rev, delta });
-    const res = await apiPost(body);
+    let res;
+    try {
+      res = await apiPost(body);
+    } catch (error) {
+      res = { status: 0, networkError: error instanceof Error ? error.message : String(error), ms: 0, bytes: Buffer.byteLength(body), json: null };
+    }
     if (res.status === 409) {
       rejectedRevisions.add(rev);
       continue; // rebase: next loop re-reads the fresh base
     }
-    return { ...res, sentRevision: rev, label };
+    if ((res.status === 503 || res.status === 504 || res.networkError) && transient < 3) {
+      transient++;
+      transientRetries++;
+      transientLog.push(`${label}: ${res.networkError ? `network(${res.networkError.slice(0, 60)})` : `status=${res.status}`} -> waited 2s, retrying on fresh base`);
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      continue; // fresh base is re-read at the top of the loop
+    }
+    return { ...res, sentRevision: rev, label, transient };
   }
   throw new Error(`Push "${label}" did not succeed after 6 attempts.`);
 }
@@ -337,6 +356,8 @@ async function battery() {
   lines.push(`E2 different-fields concurrent both survive: ${e2Pass ? "PASS" : "FAIL"} statuses=${e2a.status}/${e2b.status} TradeName=${JSON.stringify(e2Wr?.TradeName)} commentE2 present=${!!(e2Wr && Array.isArray(e2Wr.Activity) && e2Wr.Activity.some((e) => e && e.id === e2Comment.id))}`);
 
   lines.push(`same-base retries after a 409 (must be 0): ${sameBaseRetries}`);
+  lines.push(`transient retries (503/504/network, max 3 per push): ${transientRetries}`);
+  for (const t of transientLog) lines.push(`  rescued push: ${t}`);
   lines.push(`pre-existing own records from earlier runs: ${preOwn.length ? preOwn.join(",") : "none"}`);
   lines.push(`test WR left in place for inspection (clean removes it): ${id}`);
   lines.push(`--- paste these into the Supabase SQL editor (service role) alongside this report ---`);
@@ -362,6 +383,8 @@ async function clean() {
   } else {
     lines.push(`delete via deletedWrIds: SKIP (nothing to delete) — PASS`);
   }
+  lines.push(`transient retries (503/504/network, max 3 per push): ${transientRetries}`);
+  for (const t of transientLog) lines.push(`  rescued push: ${t}`);
   lines.push(`clean only ever touches records carrying cafmBatteryScript="${SCRIPT_TAG}" + "${MARKER_TEXT}" + strict WR_ID 2026xxxxxx.`);
   report(`CAFM CLEAN REPORT v135 site=${SITE} base=${BASE_URL}`, lines);
 }
