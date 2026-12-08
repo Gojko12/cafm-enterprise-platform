@@ -1,4 +1,5 @@
 import { notify } from "./lib/toast";
+import { getSyncedDeletedWrIds } from "./lib/deleted-wr-ids";
 import { MOBILE_APP_VERSION } from "./version";
 import { logChecklistCorrections, checklistAnswerFingerprint } from "@cafm/shared-schema";
 import React, { useState, useEffect, useCallback, useRef } from "react";
@@ -406,6 +407,8 @@ export default function App() {
     roomCode: string;
     description: string;
     photoUrl?: string;
+    tradeId?: string;
+    tradeName?: string;
   }) => {
     if (!access?.permissions.canCreateFJ) throw new Error("Permission required to create a Fast Job.");
     const issued = WR_Statuses.find(
@@ -416,13 +419,15 @@ export default function App() {
     if (!issued) throw new Error("Issued status configuration is missing.");
     const now = new Date().toISOString();
     const request: BaseWorkRequest = {
-      WR_ID: allocateWorkRequestId(siteWRs),
+      WR_ID: allocateWorkRequestId(siteWRs, { deleted: getSyncedDeletedWrIds() }),
       JobID: `JOB-${Date.now()}`,
       WR_Type: "FJ",
       ESAWorkType: issued.ESAWorkType,
       Description: job.description,
       ProblemLocation: `${job.bl_id} / ${job.levelName} / ${job.roomCode}`,
       EquipmentCodes: [job.equipmentCode],
+      // V140 (Section 189): trade chosen in the create form (CLASSICAL_TRADES).
+      TradeId: job.tradeId, TradeName: job.tradeName ?? job.tradeId,
       TotalTimeMinutes: 0,
       CreatedDate: now.slice(0, 10),
       WorkRequestStatus: issued.WorkRequestStatus,
@@ -445,6 +450,10 @@ export default function App() {
       Attachments: job.photoUrl ? [{ id: crypto.randomUUID(), name: "Fast job photo", type: "image", dataUrl: job.photoUrl }] : [],
     };
     await persistCreatedRequest(request);
+    // V140 (Section 189): show the allocated WR number and open the new FJ.
+    notify(`Fast Job ${request.WR_ID} created`);
+    setSelectedWR(request);
+    setCurrentView("hub");
   };
 
   const handleCreateMobileLJ = async (job: {
@@ -457,7 +466,7 @@ export default function App() {
     if (!access?.permissions.canCreateLJ) throw new Error("Permission required to create a Long Job.");
     const now = new Date().toISOString();
     const request: BaseWorkRequest = {
-      WR_ID: allocateWorkRequestId(siteWRs),
+      WR_ID: allocateWorkRequestId(siteWRs, { deleted: getSyncedDeletedWrIds() }),
       JobID: `JOB-${Date.now()}`,
       WR_Type: "LJ",
       ESAWorkType: "Corrective Maintenance",
@@ -533,7 +542,7 @@ export default function App() {
     const now = new Date().toISOString();
     if (!engine) throw new Error("Offline storage is not ready.");
     if (savingWR.current) throw new Error("Another save is in progress. Try again.");
-    const request: BaseWorkRequest = { WR_ID: allocateWorkRequestId(siteWRs), WR_Type: "FJ", ...issued, Description: followUpDescription.trim(), SiteId: selectedWR.SiteId, bl_id: selectedWR.bl_id, LevelName: selectedWR.LevelName, RoomCode: selectedWR.RoomCode, ProblemLocation: selectedWR.ProblemLocation, EquipmentCodes: [...selectedWR.EquipmentCodes], TradeId: selectedWR.TradeId, TradeName: selectedWR.TradeName, ParentWR_ID: selectedWR.WR_ID, OriginatingWR_ID: selectedWR.WR_ID, ...(selectedWR.WR_Type === "PM" ? { ParentPM_WR_ID: selectedWR.WR_ID, sourcePmWrId: selectedWR.WR_ID } : {}), ...(selectedWR.WR_Type === "FJ" ? { OriginatingFJ_WR_ID: selectedWR.WR_ID } : {}), originatingChecklistStepId: followUpStep?.id, originatingChecklistStepLabel: followUpStep?.label, UpdatedAt: now, updatedAt: now, CreatedDate: now.slice(0, 10), CreatedBy: technicianName, AssignedCraftpersonIds: [currentTechnicianId], AssignedUserIds: [currentTechnicianId], TotalTimeMinutes: 0, IsFrozen: false, StartDateTBD: false, RequiresSAT: false, RequiresDrawingUpdate: false, RequiresInventoryUpdate: false, AcceptanceGates: [], Activity: [{ id: crypto.randomUUID(), kind: "log", actorId: currentTechnicianId, actorName: technicianName, actorRole: "MobileTechnician", createdAt: now, text: `Created follow-up for ${selectedWR.WR_ID}${followUpStep ? `, step ${followUpStep.label}` : ""}.` }] };
+    const request: BaseWorkRequest = { WR_ID: allocateWorkRequestId(siteWRs, { deleted: getSyncedDeletedWrIds() }), WR_Type: "FJ", ...issued, Description: followUpDescription.trim(), SiteId: selectedWR.SiteId, bl_id: selectedWR.bl_id, LevelName: selectedWR.LevelName, RoomCode: selectedWR.RoomCode, ProblemLocation: selectedWR.ProblemLocation, EquipmentCodes: [...selectedWR.EquipmentCodes], TradeId: selectedWR.TradeId, TradeName: selectedWR.TradeName, ParentWR_ID: selectedWR.WR_ID, OriginatingWR_ID: selectedWR.WR_ID, ...(selectedWR.WR_Type === "PM" ? { ParentPM_WR_ID: selectedWR.WR_ID, sourcePmWrId: selectedWR.WR_ID } : {}), ...(selectedWR.WR_Type === "FJ" ? { OriginatingFJ_WR_ID: selectedWR.WR_ID } : {}), originatingChecklistStepId: followUpStep?.id, originatingChecklistStepLabel: followUpStep?.label, UpdatedAt: now, updatedAt: now, CreatedDate: now.slice(0, 10), CreatedBy: technicianName, AssignedCraftpersonIds: [currentTechnicianId], AssignedUserIds: [currentTechnicianId], TotalTimeMinutes: 0, IsFrozen: false, StartDateTBD: false, RequiresSAT: false, RequiresDrawingUpdate: false, RequiresInventoryUpdate: false, AcceptanceGates: [], Activity: [{ id: crypto.randomUUID(), kind: "log", actorId: currentTechnicianId, actorName: technicianName, actorRole: "MobileTechnician", createdAt: now, text: `Created follow-up for ${selectedWR.WR_ID}${followUpStep ? `, step ${followUpStep.label}` : ""}.` }] };
     savingWR.current = true;
     try {
       const current = await engine.getWorkRequest(selectedWR.WR_ID);

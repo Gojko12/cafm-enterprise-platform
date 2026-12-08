@@ -20,6 +20,7 @@ import { AuditAssuranceSchema, EquipmentInspectionSheetSchema, completeEquipment
 import { seedSiteData } from "../../../web-portal/lib/demo-seed";
 import { migratePmState } from "../../../web-portal/lib/pm-orders";
 import { liveWorkRequestSchema, syncParseError } from "./live-work-request";
+import { rememberSyncedDeletedWrIds } from "./deleted-wr-ids";
 // V138 (Section 187): validate synced/queued WRs against the live server truth, not the
 // stricter compile-time schema (CreatedBy / Activity actorName/actorRole may be absent).
 const workRequestSchema = liveWorkRequestSchema;
@@ -143,8 +144,7 @@ export async function request(site: SiteId, person: string, method: "GET" | "POS
   if (data === null) throw new SyncRequestError(`Synchronization failed: the portal returned an empty response (HTTP ${response.status}).`, response.status);
   const parsed = responseSchema.safeParse(data);
   if (!parsed.success) throw syncParseError(data, parsed);
-  // V127 (Section 176): cache the sync control carried by every ok response; the
-  // IndexedDB-touching apply (draft discard + resync) runs in synchronizePortalOnce.
+  // V127 (Section 176): cache the sync control from every ok response; the IndexedDB-touching apply runs in synchronizePortalOnce.
   if (parsed.data.syncControl) setMobileSyncControl(site, parsed.data.syncControl);
   return parsed.data;
 }
@@ -298,35 +298,30 @@ async function synchronizePortalOnce(
     await failTx.done;
   }
   const drainable = selected.length + selectedPhotos.length;
-  // V95 (Section 145) + V96: the X-CAFM-Revision fast path is used whenever nothing
-  // drainable remains, so the tab stops downloading the full ~2.9 MB state per poll.
+  // V95/V96: the X-CAFM-Revision fast path is used whenever nothing drainable remains (no full-state download per poll).
   let response = await request(site, person, "GET", undefined, signal, drainable === 0 ? knownRevisions.get(site) : undefined, drainable === 0 ? knownRevisions.get(site) : undefined);
-  // V127 (Section 176): even the unchanged envelope carries the sync control, so apply it
-  // before the fast-path returns. A new reloadEpoch discards drafts and forces the next
-  // poll to be a full GET (knownRevisions cleared).
+  // V127 (Section 176): even the unchanged envelope carries the sync control; a new reloadEpoch discards drafts and forces a full GET next poll.
   if (await applyResponseSyncControl(db, site, response.syncControl)) {
     knownRevisions.delete(site);
     syncLog("info", "sync control reload applied; drafts discarded, full resync next poll", { reloadEpoch: response.syncControl?.reloadEpoch });
     return { synced: 0, failed: failedEntries.size + undrainable, pending: 0, lastSyncTime: new Date().toISOString() };
   }
   if (response.unchanged) {
-    // V133 (Section 182): one drawer line per poll so a device's pickup behavior is visible.
     syncLog("info", "poll: unchanged", { site, actor: person, revision: response.revision });
     return { synced: 0, failed: failedEntries.size + undrainable, pending: drainable, lastSyncTime: new Date().toISOString() };
   }
-  // V126 (Section 175): idle poll detected a revision change inside the log
-  // window -> patch only the changed WR rows (+ small collections) locally.
+  // V126 (Section 175): in-window revision change -> patch only changed WR rows locally.
   // First load and out-of-window revisions keep the full-state path below.
   if (response.delta && response.delta.complete !== false && (knownRevisions.get(site) ?? 0) < response.revision) {
     const from = knownRevisions.get(site) ?? 0;
     await applyDeltaRead(db, site, response.revision, response.delta);
     knownRevisions.set(site, response.revision);
-    // V133 (Section 182): one-line delta event with from/to/WR count, actor and revision.
+    // V140 (Section 189): refresh the in-memory deleted-ID mirror on delta reads too.
+    rememberSyncedDeletedWrIds({ deletedWorkRequests: (response.delta.collections as Record<string, unknown> | undefined)?.deletedWorkRequests });
     syncLog("info", `delta read applied (from ${from}, to ${response.revision}, ${response.delta.changedWrIds.length} wrs)`, { site, actor: person, revision: response.revision, kinds: response.delta.changedKinds });
     return { synced: 0, failed: failedEntries.size + undrainable, pending: drainable, lastSyncTime: new Date().toISOString() };
   }
-  // An incomplete delta (a changed kind too big for the envelope) or an
-  // out-of-window since: re-GET without `since` for the full state.
+  // Incomplete delta or out-of-window since: re-GET without `since` for the full state.
   if (!response.state && response.delta) {
     response = await request(site, person, "GET", undefined, signal, knownRevisions.get(site));
   }
@@ -343,7 +338,8 @@ async function synchronizePortalOnce(
   if (!response.state) throw new Error("The portal did not initialize this site. Retry synchronization.");
   knownRevisions.set(site, response.revision);
   const state = response.state;
-  // V133 (Section 182): full-sync drawer line with actor, revision and WR count.
+  // V140 (Section 189): re-read the tombstoned IDs on every full sync (memory only).
+  rememberSyncedDeletedWrIds(state);
   syncLog("info", "full sync", { site, actor: person, to: response.revision, wrs: state.workRequests.length });
   if (state.buildings.some((item) => item.SiteId !== site) ||
       state.floors.some((item) => item.SiteId !== site) ||
@@ -359,8 +355,7 @@ async function synchronizePortalOnce(
       state.workRequests.some((item) => item.SiteId !== site)) {
     throw new Error("The portal returned records belonging to another site.");
   }
-  // V96 (Section 146): selected/failedEntries/failedMessages/undrainable were already
-  // computed by classifyQueuedItems() above, before the server GET.
+  // V96: classification already ran above, before the server GET.
   const applied = new Set(state.mobileMutationIds ?? []);
   const markFailed = (item: SyncQueueEntry | OfflinePhotoQueueEntry, error: unknown) => {
     const message = error instanceof Error ? error.message : "Invalid legacy synchronization item.";

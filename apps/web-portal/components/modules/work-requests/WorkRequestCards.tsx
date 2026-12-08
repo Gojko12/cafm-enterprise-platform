@@ -8,7 +8,7 @@ import { WRSignals } from "@/components/modules/WRSignals";
 import { groupLongJobs } from "@/lib/wr-overview";
 import { isDissatisfied } from "@/lib/fj-satisfaction";
 import { getChecklistProgress, isPmEligibleForExecutionSignals } from "@/lib/wr-signals";
-import { canCloseWorkRequestAt100 } from "@/lib/wr-transition-rules";
+import { canApproveWorkRequestAt90, canCloseWorkRequestAt100 } from "@/lib/wr-transition-rules";
 import type { WorkRequestsQueue } from "./useWorkRequestsQueue";
 import type { WR_Type } from "@cafm/shared-schema";
 
@@ -95,12 +95,31 @@ export function WorkRequestCards({ queue, requestType }: { queue: WorkRequestsQu
                 {requestType === "PM" && bucket === "passed" && wr.Percentage === 78 && (
                   <button type="button" onClick={() => {
                     if (!permissions?.canCloseWR100) return;
-                    if (!canCloseWorkRequestAt100(wr)) { alert("Complete (100%) is available only after Technically Completed (78%)."); return; }
+                    if (!canApproveWorkRequestAt90(wr)) { alert("Team Leader Approved (90%) is only available at Technically Completed (78%)."); return; }
+                    const approved = WR_Statuses.find((status) => status.ESAWorkType === wr.ESAWorkType && status.Percentage === 90);
+                    if (!approved) { alert(`No 90% WR_Statuses configuration exists for ${wr.ESAWorkType}.`); return; }
+                    const now = new Date().toISOString();
+                    setData((current) => ({ ...current, workRequests: current.workRequests.map((item) =>
+                      item.WR_ID === wr.WR_ID && item.SiteId === wr.SiteId && item.Percentage === 78 ? {
+                        ...item, Percentage: 90, WorkRequestStatus: approved.WorkRequestStatus,
+                        WorkRequestSubstatus: approved.WorkRequestSubstatus, UpdatedAt: now, Activity: [...(item.Activity ?? []), {
+                          id: crypto.randomUUID(), kind: "log" as const, actorId: currentUser?.UserId ?? "current-user",
+                          actorName: currentUser?.DisplayName ?? "Current user", actorRole: currentRole, createdAt: now,
+                          text: `PM WR approved to 90% by ${currentUser?.DisplayName ?? "Current user"}`,
+                        }],
+                      } : item,
+                    ) }));
+                  }} title={!canApproveWorkRequestAt90(wr) ? "Team Leader Approved (90%) is only available at Technically Completed (78%)." : undefined} disabled={!permissions?.canCloseWR100 || !canApproveWorkRequestAt90(wr)} className="mt-3 rounded bg-slate-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Team Leader Approved (90%)</button>
+                )}
+                {requestType === "PM" && bucket === "passed" && wr.Percentage === 90 && (
+                  <button type="button" onClick={() => {
+                    if (!permissions?.canCloseWR100) return;
+                    if (!canCloseWorkRequestAt100(wr)) { alert("Complete (100%) is available only after Team Leader Approved (90%)."); return; }
                     const complete = WR_Statuses.find((status) => status.ESAWorkType === wr.ESAWorkType && status.Percentage === 100);
                     if (!complete) { alert(`No 100% WR_Statuses configuration exists for ${wr.ESAWorkType}.`); return; }
                     const now = new Date().toISOString();
                     setData((current) => ({ ...current, workRequests: current.workRequests.map((item) =>
-                      item.WR_ID === wr.WR_ID && item.SiteId === wr.SiteId && item.Percentage === 78 ? {
+                      item.WR_ID === wr.WR_ID && item.SiteId === wr.SiteId && item.Percentage === 90 ? {
                         ...item, Percentage: 100, WorkRequestStatus: complete.WorkRequestStatus,
                         WorkRequestSubstatus: complete.WorkRequestSubstatus, QA_InspectionStatus: "Passed",
                         ClosedAt: now, UpdatedAt: now, Activity: [...(item.Activity ?? []), {
@@ -110,7 +129,7 @@ export function WorkRequestCards({ queue, requestType }: { queue: WorkRequestsQu
                         }],
                       } : item,
                     ) }));
-                  }} title={!canCloseWorkRequestAt100(wr) ? "Complete (100%) is available only after Technically Completed (78%)." : undefined} disabled={!permissions?.canCloseWR100 || !canCloseWorkRequestAt100(wr)} className="mt-3 rounded bg-green-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Complete (100%)</button>
+                  }} title={!canCloseWorkRequestAt100(wr) ? "Complete (100%) is only available after Team Leader Approved (90%)." : undefined} disabled={!permissions?.canCloseWR100 || !canCloseWorkRequestAt100(wr)} className="mt-3 rounded bg-green-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Complete (100%)</button>
                 )}
                 {requestType === "PM" && bucket === "corrected" && (
                   <div className="mt-3 space-y-2 border-t border-gray-200 pt-3">

@@ -23,10 +23,10 @@ import { ResizableHistory } from "@/components/common/ResizableHistory";
 import { newestFirst } from "@/lib/history-order";
 import { LocateInBimButton, OpenRoomInBimButton } from "@/components/common/LocateInBim";
 import { PhotoCapture } from "@/components/common/PhotoCapture";
-import { DissatisfactionPanel, RatingEmailModal, SatisfactionSection } from "@/components/modules/FJSatisfactionPanels";
+import { DissatisfactionPanel, RatingEmailModal, SatisfactionSection, SurveyPromptModal } from "@/components/modules/FJSatisfactionPanels";
 import { fjSurveyDue } from "@/lib/fj-satisfaction";
 import { isWrTerminal } from "./scheduler/scheduler-rules";
-import { canCloseWorkRequestAt100 } from "@/lib/wr-transition-rules";
+import { canApproveWorkRequestAt90, canCloseWorkRequestAt100 } from "@/lib/wr-transition-rules";
 
 type Tab = "Work request details" | "Labor, parts & Completion" | "Technician To-Do & AI Task List" | "Attached Documents" | "AuditLog & QA" | "Checklist - Smart PM";
 
@@ -42,8 +42,13 @@ export function FJWorkRequestPopup({ workRequest, onClose, onNavigate, onEscalat
   const { currentUser, activePerson } = useSiteContext();
   const { currentRole } = useApp();
   const terminalReadOnly = isWrTerminal(workRequest);
+  // V140 (Section 189): 78% and 90% are NOT transition-locked anymore - the 90%/100%
+  // approval buttons stay available to supervising roles; terminalReadOnly keeps its
+  // labor-history / field read-only intent (isWrTerminal >= 78 unchanged).
+  const transitionsLocked = [27, 29, 100].includes(workRequest.Percentage);
   const [tab, setTab] = useState<Tab>(initialTab);
   const [ratingMailOpen, setRatingMailOpen] = useState(false);
+  const [surveyPromptOpen, setSurveyPromptOpen] = useState(false);
   const canFollowUp = !!(profile?.isSuperAdmin || profile?.isSiteAdmin || profile?.isHelpdesk || ["SuperAdmin", "SiteAdministrator", "TeamLeader", "ESA_TM", "TRADE_TM", "HELPDESK"].includes(String(currentRole)));
   useEffect(() => { setTab(initialTab); }, [initialTab, workRequest.WR_ID]);
   const parentPM = getParentPM(workRequest, data.workRequests);
@@ -86,16 +91,20 @@ export function FJWorkRequestPopup({ workRequest, onClose, onNavigate, onEscalat
     setEditing(null);
   };
   const transition = (percentage: number, label: string) => {
-    if (terminalReadOnly) { window.alert("Closed or cancelled work requests are read-only."); return; }
-    if ((percentage === 78 && !permissions?.canCompleteWR78) || (percentage === 100 && !permissions?.canCloseWR100)) { window.alert("You do not have permission for this status transition."); return; }
+    if (transitionsLocked) { window.alert("Closed or cancelled work requests are read-only."); return; }
+    if ((percentage === 78 && !permissions?.canCompleteWR78) || ((percentage === 90 || percentage === 100) && !permissions?.canCloseWR100)) { window.alert("You do not have permission for this status transition."); return; }
     if (percentage === 100 && hasOpenQARework(workRequest)) { window.alert("QA rework must be verified before closing."); return; }
     const configured = WR_Statuses.find((status) => status.ESAWorkType === workRequest.ESAWorkType && status.Percentage === percentage);
-    if ([50, 78, 100].includes(percentage) && !configured) {
+    if ([50, 78, 90, 100].includes(percentage) && !configured) {
       window.alert(`No WR_Statuses configuration exists for ${percentage}% ${workRequest.ESAWorkType}.`);
       return;
     }
+    if (percentage === 90 && !canApproveWorkRequestAt90(workRequest)) {
+      window.alert("Team Leader Approved (90%) is only available at Technically Completed (78%).");
+      return;
+    }
     if (percentage === 100 && !canCloseWorkRequestAt100(workRequest)) {
-      window.alert("Complete (100%) is available only after Technically Completed (78%).");
+      window.alert("Complete (100%) is available only after Team Leader Approved (90%).");
       return;
     }
     update((wr) => ({
@@ -104,6 +113,9 @@ export function FJWorkRequestPopup({ workRequest, onClose, onNavigate, onEscalat
       WorkRequestSubstatus: percentage === 55 ? "On Hold" : percentage === 27 ? "Cancelled" : configured!.WorkRequestSubstatus,
       IsFrozen: percentage === 55,
     }), `${label} (${workRequest.Percentage}% to ${percentage}%) by ${actorName}`);
+    // V140 (Section 189): PM follow-up FJs and requestor-less FJs never get an automatic
+    // survey - prompt the team leader at the 78 -> 90 approval instead.
+    if (percentage === 90 && (parentPM || !workRequest.RequestorEmail)) setSurveyPromptOpen(true);
   };
   const restoreCancelled = () => {
     if (!permissions?.canReopenCancelledWR) { window.alert("Your role does not include the Reopen Cancelled WR permission."); return; }
@@ -166,6 +178,7 @@ export function FJWorkRequestPopup({ workRequest, onClose, onNavigate, onEscalat
           </div>}
           <DissatisfactionPanel wr={workRequest} canEdit={canFollowUp} actorName={actorName} onReopen={() => { update((wr) => ({ ...wr, Percentage: 50, WorkRequestStatus: "Issued", WorkRequestSubstatus: "Issued", Satisfaction: wr.Satisfaction ? { ...wr.Satisfaction, followUpStatus: "In_Progress" } : wr.Satisfaction }), `FJ reopened for rework after dissatisfaction feedback by ${actorName}`); }} />
           {ratingMailOpen && <RatingEmailModal wr={workRequest} onClose={() => setRatingMailOpen(false)} />}
+          {surveyPromptOpen && <SurveyPromptModal wr={workRequest} onClose={() => setSurveyPromptOpen(false)} />}
           {group("Fast Job Details", <>
             {field("WR ID", workRequest.WR_ID)}{field("Job ID", workRequest.JobID)}
             {field("Work request status", workRequest.WorkRequestStatus)}{field("Work request substatus", `${workRequest.Percentage}% ${workRequest.WorkRequestSubstatus}`)}
@@ -220,8 +233,8 @@ export function FJWorkRequestPopup({ workRequest, onClose, onNavigate, onEscalat
             <label className="mt-3 block text-sm">Actual Cost (EUR)<input type="number" min="0" value={workRequest.ActualCostEur ?? 0} onChange={(e) => update((wr) => ({ ...wr, ActualCostEur: Number(e.target.value) }))} className="ml-3 w-36 rounded border px-2 py-1" /></label>
           </section>
           <div className="flex flex-wrap gap-2">{[
-            ["Cancel WR (27%)", 27], ["On Hold (55%)", 55], ["Technically Completed (78%)", 78], ["Complete (100%)", 100],
-          ].map(([label, percent]) => <button key={label} title={percent === 100 && !canCloseWorkRequestAt100(workRequest) ? "Complete (100%) is available only after Technically Completed (78%)." : undefined} disabled={terminalReadOnly || (percent === 78 && !permissions?.canCompleteWR78) || (percent === 100 && (!permissions?.canCloseWR100 || !canCloseWorkRequestAt100(workRequest)))} onClick={() => transition(Number(percent), String(label))} className="rounded bg-slate-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-40">{label}</button>)}
+            ["Cancel WR (27%)", 27], ["On Hold (55%)", 55], ["Technically Completed (78%)", 78], ["Team Leader Approved (90%)", 90], ["Complete (100%)", 100],
+          ].map(([label, percent]) => <button key={label} title={percent === 90 && !canApproveWorkRequestAt90(workRequest) ? "Team Leader Approved (90%) is only available at Technically Completed (78%)." : percent === 100 && !canCloseWorkRequestAt100(workRequest) ? "Complete (100%) is only available after Team Leader Approved (90%)." : undefined} disabled={transitionsLocked || (percent === 78 && !permissions?.canCompleteWR78) || (percent === 90 && !permissions?.canCloseWR100) || (percent === 100 && (!permissions?.canCloseWR100 || !canCloseWorkRequestAt100(workRequest)))} onClick={() => transition(Number(percent), String(label))} className="rounded bg-slate-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-40">{label}</button>)}
             {(workRequest.Percentage === 27 || workRequest.Percentage === 29) && <button type="button" disabled={!permissions?.canReopenCancelledWR} title={permissions?.canReopenCancelledWR ? "Restore this cancelled Fast Job back to 50% Issued." : "Your role does not include the Reopen Cancelled WR permission."} onClick={restoreCancelled} className="rounded border border-blue-600 bg-white px-3 py-2 text-sm font-semibold text-blue-800 disabled:opacity-40">↺ Restore to 50% Issued</button>}
             <button disabled={!permissions?.canCreateLJ} onClick={() => {
               if (!permissions?.canCreateLJ) { window.alert("Permission required to create a Long Job."); return; }

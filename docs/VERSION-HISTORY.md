@@ -1574,3 +1574,34 @@ Rehearsals R51-R56 on embedded PG + gateway + real route: 25/25 PASS (old code s
 fixtures AND on the live-shaped full state; visibility renders at 50%).
 Regression R55: V133 36/36, V134 20/20, V134.1 15/15, battery A-E PASS + clean.
 check-code-health + web typecheck + build-cloud PASS, PLATFORM_VERSION V139, CRLF intact.
+
+V140 Section 189 fj approval step at 90 survey prompt mobile create ux and wr id allocation.
+Web + mobile V51 + shared-schema; no SQL; never pushed.
+
+- M0 finding: vanished phone FJs (2026000936-938) are absent from BOTH work_requests and
+  deleted_work_requests in the live copy -> removed by a collection-replacing client
+  write ~one poll after the push, not an explicit delete; enabler = naive first-fit ID
+  allocation landing on reserved/deleted/seed gap IDs (web scopeData strips Snowdon seed
+  WR ids 2026990001-5 on every load - verified; web allocator never reissues deleted ids).
+- Unified allocation: shared-schema allocateWorkRequestId(existing, { deleted }) now
+  allocates above the live+deleted high-watermark (normal cap 989999), never a gap;
+  phone keeps the synced deleted ids in MEMORY (lib/deleted-wr-ids.ts, re-read every
+  sync incl. delta reads); IndexedDB schema/queue format unchanged.
+- M1: WR_Statuses + "Team Leader Approved" (90%) both work types; canCloseWorkRequestAt100
+  now requires 90 (new tooltip texts); popup transition list 27/55/78/90/100 with the 90
+  button for supervising roles (canCloseWR100 set); isWrTerminal trap fixed - transition
+  buttons gate on [27,29,100] only, labor read-only intent kept; WorkRequestCards PM
+  passed bucket: 90-button at 78, 100-button at 90. V139 survey at >= 90 fires on 78->90.
+- M2: SurveyPromptModal at the 78->90 approval for PM follow-ups / requestor-less FJs:
+  No (default on close) / person from userAccessProfiles / typed email -> idempotent
+  createSurveyForRequest, Sent_Pending, rateable via rate-fj token.
+- M3 (mobile V51): create FJ shows "Fast Job <id> created" toast + opens the new FJ;
+  Trade selector (CLASSICAL_TRADES) saved as TradeId/TradeName; unified allocation.
+  MOBILE_APP_VERSION V51, sw cache cafm-mobile-v51, PLATFORM_VERSION V140.
+
+Rehearsals R62-R66 on embedded PG + gateway + real route: 20/20 PASS (incl. end-to-end
+vanish test: flush + 5 web scope/save cycles + phone re-sync, zero loss; old first-fit
+reproduces the tombstoned-gap pick). R67: V133 36/36, V134 20/20, V134.1 15/15, R29 21/21,
+battery A-E PASS + clean; mobile vitest failing set identical to HEAD (pre-existing env
+failures only). Health + web/mobile typecheck + schema build + vite build + build-cloud
+all PASS; built bundle carries V51/v51; CRLF intact.

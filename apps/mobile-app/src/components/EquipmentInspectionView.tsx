@@ -1,7 +1,7 @@
 import { notify } from "../lib/toast";
 import { PhotoCapture } from "../../../web-portal/components/common/PhotoCapture";
 import React, { useState, useEffect } from "react";
-import { Equipment, BaseWorkRequest, Building, Floor, Room } from "@cafm/shared-schema";
+import { Equipment, BaseWorkRequest, Building, Floor, Room, CLASSICAL_TRADES } from "@cafm/shared-schema";
 import { LocationEquipmentPickerGroup } from "./LocationEquipmentPickerGroup";
 import { EquipmentDetailsSheet } from "./EquipmentDetailsSheet";
 
@@ -22,6 +22,8 @@ interface EquipmentInspectionViewProps {
     roomCode: string;
     description: string;
     photoUrl?: string;
+    tradeId?: string;
+    tradeName?: string;
   }) => void | Promise<void>;
   onCreateLJ?: (data: {
     equipmentCodes: string[];
@@ -55,6 +57,8 @@ export const EquipmentInspectionView: React.FC<EquipmentInspectionViewProps> = (
   const [historyOpen, setHistoryOpen] = useState(false);
   const [fjDescription, setFjDescription] = useState("");
   const [fjPhoto, setFjPhoto] = useState<string | null>(null);
+  // V140 (Section 189): trade selector for normal FJ creation.
+  const [fjTrade, setFjTrade] = useState("");
   const [selectedBuilding, setSelectedBuilding] = useState<Building | null>(null);
   const [selectedFloor, setSelectedFloor] = useState<Floor | null>(null);
   const [selectedRoom, setSelectedRoom] = useState<Room | null>(null);
@@ -108,10 +112,13 @@ export const EquipmentInspectionView: React.FC<EquipmentInspectionViewProps> = (
         roomCode: selectedRoom.RoomCode,
         description: fjDescription.trim(),
         photoUrl: fjPhoto || undefined,
+        tradeId: fjTrade || undefined,
+        tradeName: fjTrade || undefined,
       });
       setShowFJModal(false);
       setFjDescription("");
       setFjPhoto(null);
+      setFjTrade("");
     } catch (error) {
       console.error("Could not create Fast Job", error);
       notify("Could not save the Fast Job. Please try again.");
@@ -331,6 +338,24 @@ export const EquipmentInspectionView: React.FC<EquipmentInspectionViewProps> = (
                 onLocationChange={onLocationChange}
                 onEquipmentChange={handleEquipmentChange}
               />
+              <div>
+                <label className="text-sm font-medium text-gray-700 block mb-2" htmlFor="fj-trade">
+                  Trade
+                </label>
+                <select
+                  id="fj-trade"
+                  aria-label="Fast job trade"
+                  value={fjTrade}
+                  onChange={(e) => setFjTrade(e.target.value)}
+                  className="w-full px-3 py-2 border border-gray-300 rounded text-sm"
+                >
+                  <option value="">— select trade —</option>
+                  {CLASSICAL_TRADES.map((trade) => (
+                    <option key={trade} value={trade}>{trade}</option>
+                  ))}
+                </select>
+              </div>
+
               <div>
                 <label className="text-sm font-medium text-gray-700 block mb-2">
                   Description

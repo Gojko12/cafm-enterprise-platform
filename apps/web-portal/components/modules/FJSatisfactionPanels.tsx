@@ -4,7 +4,7 @@ import React, { useState } from "react";
 import type { BaseWorkRequest, SatisfactionFollowUpStatus } from "@cafm/shared-schema";
 import { formatDateTimeDDMMYYYY } from "@cafm/shared-schema";
 import { useCafmStore } from "@/lib/cafm-store";
-import { addFollowUpNote, isDissatisfied, recipientLabel } from "@/lib/fj-satisfaction";
+import { addFollowUpNote, createSurveyForRequest, isDissatisfied, recipientLabel } from "@/lib/fj-satisfaction";
 
 type Method = "Phone Call" | "Email Sent" | "In-Person" | "Internal Note";
 const METHODS: Method[] = ["Phone Call", "Email Sent", "In-Person", "Internal Note"];
@@ -56,6 +56,44 @@ export function SatisfactionSection({ wr }: { wr: BaseWorkRequest }) {
         </>}
       </dl>
     </section>
+  );
+}
+
+// V140 (Section 189): team-leader prompt at the 78 -> 90 approval for FJs that never get
+// an automatic survey (PM follow-ups, or FJs with no requestor email). Three paths:
+// No survey / pick a person from the users list / type an email. Closing the dialog
+// defaults to "No survey" and never blocks the approval.
+export function SurveyPromptModal({ wr, onClose }: { wr: BaseWorkRequest; onClose: () => void }) {
+  const { data, setData } = useCafmStore();
+  const [person, setPerson] = useState("");
+  const [email, setEmail] = useState("");
+  // The people directory with emails is userAccessProfiles (site-scoped).
+  const users = (data.userAccessProfiles ?? []).filter((profile) => profile.siteId === wr.SiteId && profile.email);
+  const send = (target: string) => {
+    const trimmed = target.trim();
+    if (!trimmed) return;
+    setData((current) => createSurveyForRequest(current, wr.WR_ID, trimmed));
+    onClose();
+  };
+  return (
+    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label="Send a satisfaction survey?">
+      <div className="w-full max-w-lg space-y-3 rounded-lg bg-white p-5 shadow-xl">
+        <h3 className="text-sm font-bold">Send a satisfaction survey?</h3>
+        <p className="text-xs text-slate-600">{wr.WR_ID} is now Team Leader Approved (90%). This Fast Job has no automatic requestor survey{wr.WR_Type === "FJ" ? "" : ""} — choose a recipient, or skip.</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <select aria-label="Pick a person" value={person} onChange={(e) => setPerson(e.target.value)} className="rounded border px-2 py-1 text-xs">
+            <option value="">— pick a person —</option>
+            {users.map((user) => <option key={user.id} value={user.email!}>{user.fullName} ({user.email})</option>)}
+          </select>
+          <button type="button" disabled={!person} onClick={() => send(person)} className="rounded bg-blue-600 px-3 py-1 text-xs text-white disabled:opacity-40">Send to person</button>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input aria-label="Type an email address" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="or type an email address" className="min-w-48 flex-1 rounded border px-2 py-1 text-xs" />
+          <button type="button" disabled={!email.trim()} onClick={() => send(email)} className="rounded bg-blue-600 px-3 py-1 text-xs text-white disabled:opacity-40">Send to email</button>
+        </div>
+        <div className="text-right"><button type="button" onClick={onClose} className="rounded border px-3 py-1 text-sm">No survey</button></div>
+      </div>
+    </div>
   );
 }
 

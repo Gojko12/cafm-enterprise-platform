@@ -3,4 +3,4 @@
 // new version's entry there when bumping this constant. This file is the runtime facade
 // only, so the 600-line modular file cap (scripts/check-code-health.cjs) holds for
 // every future release. Comments-only move; behavior identical (V112).
-export const PLATFORM_VERSION = "V139";
+export const PLATFORM_VERSION = "V140";

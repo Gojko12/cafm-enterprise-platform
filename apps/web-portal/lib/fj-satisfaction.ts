@@ -52,6 +52,17 @@ export function ensureFjSurveys(data: DemoData): DemoData {
   return { ...data, workRequests: data.workRequests.map((wr) => due(wr) ? { ...wr, Satisfaction: newSurvey(wr, now) } : wr) };
 }
 
+// V140 (Section 189): team-leader-chosen survey for PM follow-up FJs (and normal FJs
+// with no requestor email) at the 78 -> 90 approval. Creates a normal Sent_Pending
+// record addressed to the chosen recipient; idempotent (never overwrites an existing one).
+export function createSurveyForRequest(data: DemoData, wrId: string, email: string, now = new Date()): DemoData {
+  const target = data.workRequests.find((wr) => wr.WR_ID === wrId);
+  if (!target || target.Satisfaction) return data;
+  const iso = now.toISOString();
+  const survey: SatisfactionSurveyRecord = { ...newSurvey(target, iso), sentToEmail: email.trim() };
+  return { ...data, workRequests: data.workRequests.map((wr) => (wr.WR_ID === wrId ? { ...wr, Satisfaction: survey, UpdatedAt: iso } : wr)) };
+}
+
 export function resolveDissatisfactionRecipients(config: SiteSlaConfig, trade: string | undefined): string[] {
   const recipients = config.dissatisfactionRecipients;
   return [...new Set([...recipients.allTrades, ...(trade ? recipients.byTrade[trade] ?? [] : [])].map((item) => item.trim()).filter(Boolean))];

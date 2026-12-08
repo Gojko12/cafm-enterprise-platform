@@ -3199,3 +3199,74 @@ unchanged.
 Verification: check-code-health PASS, web `npm run typecheck` PASS, `node
 scripts/build-cloud.cjs` PASS, PLATFORM_VERSION "V139", CRLF intact on every touched
 file. No SQL, NEVER pushed.
+
+## Section 189: FJ 90% approval step + team-leader survey prompt + mobile create UX + unified WR ID allocation (V140, mobile V51)
+
+MISSION 0 FINDING (vanishing mobile FJ, evidence only, nothing modified): in the
+live-state copy, Gregor's test FJs 2026000936/937/938 are fully ABSENT from BOTH
+work_requests and deleted_work_requests - so they were not explicitly deleted (an
+explicit delete always tombstones into deletedWorkRequests, WRDataGrid.remove; the
+sync_log shows deletions only from test scripts) but removed by a collection-replacing
+client write (a full save whose payload lacked the FJ) roughly one poll cycle (~5 s)
+after the phone push landed - matching "appears within seconds, gone ~5 s later, phone
+still shows it" (the phone's merge never deletes non-other-site WRs). Enabler proven on
+disk and empirically: the phone allocated with shared-schema's naive FIRST-FIT over
+live IDs only, landing on low gap IDs which on live are the deleted/seed-reserved ones
+(95/98/101/104/107... + tombstones); the web's scopeData strips Snowdon seed-signature
+WR IDs (2026990001-2026990005) from live workRequests on EVERY load (verified: scopeData
+keeps a normal gap ID, drops 2026990001/2026990004), and the web allocator never issues
+deleted IDs (wr-id-migration: watermark + deleted exclusion + localStorage watermark).
+FIX (unified allocation): shared-schema allocateWorkRequestId now takes
+{ deleted } and allocates ABOVE the high-watermark of live+deleted IDs (normal range
+capped at 989999 like the web; synthetic >= 990000 ids stay reserved) - never a low
+gap. The phone holds the synced deletedWorkRequests in MEMORY only
+(apps/mobile-app/src/lib/deleted-wr-ids.ts - IndexedDB name/stores/queue format
+unchanged), re-read on every full sync AND delta read (portal-sync.ts), and all three
+App.tsx allocation sites pass { deleted: getSyncedDeletedWrIds() }.
+
+MISSION 1 (90% step, web): WR_Statuses gained "Team Leader Approved"/"Approved" at 90%
+for both ESA work types (additive; WorkRequestStatus is a free string, no schema
+break). wr-transition-rules: new canApproveWorkRequestAt90 (=== 78); canCloseWorkRequestAt100 now requires === 90 with updated error/tooltip texts. FJ popup: transition
+list is now Cancel 27 / On Hold 55 / Technically Completed 78 / Team Leader Approved 90 /
+Complete 100; the 90 button requires canCloseWR100 (the same supervising role set:
+TeamLeader, QAInspector, TechnicalOfficer, SiteAdministrator, SuperAdmin). The
+isWrTerminal trap is fixed: isWrTerminal (>= 78) is unchanged and still drives the
+labor-history/field read-only intent, but the popup's transition buttons now gate on
+transitionsLocked = [27, 29, 100] only, so 90%/100% stay clickable at 78/90.
+WorkRequestCards: PM "passed" bucket shows "Team Leader Approved (90%)" at 78 and
+"Complete (100%)" at 90. V139 survey logic unchanged: fjSurveyDue (>= 90) now fires
+naturally on the 78 -> 90 move for normal FJs.
+
+MISSION 2 (team-leader survey prompt): on a 78 -> 90 approval of a PM follow-up FJ (or
+any FJ with no RequestorEmail), the popup opens SurveyPromptModal (FJSatisfactionPanels)
+with three paths - No survey (also the default on close; never blocks) / pick a person
+from the site's userAccessProfiles directory / type an email. Choosing creates a normal
+Sent_Pending survey with that sentToEmail via the new idempotent createSurveyForRequest
+(fj-satisfaction.ts); rateable through rate-fj with its token (V139 hardening intact).
+PM follow-ups still never get an automatic survey at any percentage.
+
+MISSION 3 (mobile V51 create UX): handleCreateMobileFJ now shows "Fast Job <WR_ID>
+created" (toast) and opens the new FJ (setSelectedWR + hub view); the create form
+(EquipmentInspectionView) has a Trade selector sourced from CLASSICAL_TRADES, saved as
+TradeId/TradeName on the record (follow-up creation still inherits the parent trade);
+creation uses the unified allocation. IndexedDB schema and queue format unchanged.
+MOBILE_APP_VERSION V51, sw cache cafm-mobile-v51 (both LF), PLATFORM_VERSION V140.
+
+REHEARSALS (embedded PG 55994 + gateway 4100 + real route 3000): R62-R66 20/20 PASS -
+old code had no 90% step (canClose at 78, no 90 in old WR_Statuses); new WR_Statuses has
+90 for both work types; nothing at 78, exactly one Sent_Pending survey at the 78->90
+move; prompt paths (person/typed email/No) all correct and idempotent; 100% gated to 90
+with the new tooltip; unified allocation above the watermark and never in the deleted
+list while OLD first-fit reissues a tombstoned gap; end-to-end R66: phone flush with the
+unified id, then 5 real web poll/scopeData/save cycles + phone re-sync - FJ survives,
+zero loss.
+
+REGRESSION (R67): V133 36/36, V134 20/20, V134.1 15/15, V135 R29 21/21, cafm-battery A-E
+PASS + clean. Mobile vitest: failing-test set byte-identical to HEAD (37 FAIL lines, all
+pre-existing env failures: export-excel resolution, schema mocks, jsdom); no new
+failure introduced (count reads 33 vs 32 on a flaky env-counted case, identical set).
+
+Verification: check-code-health PASS, web typecheck PASS, mobile tsc PASS (pre-existing
+TableColumns TS2307 only), shared-schema build+tsc PASS, mobile vite build PASS,
+build-cloud PASS (built public/mobile carries V51 + cafm-mobile-v51), CRLF intact
+everywhere (version.ts/sw.js LF by convention). No SQL, NEVER pushed.

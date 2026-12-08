@@ -140,6 +140,19 @@ export const WR_Statuses: readonly WRStatusDefinition[] = Object.freeze([
     Percentage: 78,
     ESAWorkType: "Corrective Maintenance",
   },
+  // V140 (Section 189): the team-leader approval step between 78 and 100.
+  {
+    WorkRequestStatus: "Team Leader Approved",
+    WorkRequestSubstatus: "Approved",
+    Percentage: 90,
+    ESAWorkType: "Preventive Maintenance",
+  },
+  {
+    WorkRequestStatus: "Team Leader Approved",
+    WorkRequestSubstatus: "Approved",
+    Percentage: 90,
+    ESAWorkType: "Corrective Maintenance",
+  },
   {
     WorkRequestStatus: "Closed",
     WorkRequestSubstatus: "Approved",
