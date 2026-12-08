@@ -1625,3 +1625,21 @@ R29 21/21, V139 25/25, V140 20/20, battery A-E PASS + clean (R16 false-FAIL trac
 stale rehearsal-DB marker in work_requests.activity, not code; isolated probe proved
 the hung save 504s and never lands). Health + web typecheck + build-cloud PASS; CRLF
 intact; diff touches only web files + docs.
+
+V142 Section 191 overview date range filters.
+Web-only; mobile stays V51; no SQL; never pushed.
+
+- New components/common/DateRangeFilter.tsx (189 lines): header calendar icon (filled
+  while active) + month-grid popup; first day click = From applied live with popup open,
+  second click = To (swapped if needed) and closes, outside click with only From =
+  single day, Esc keeps filter, DD-MM-YYYY text fields with the house red hint, Clear.
+  Plus DateRangeFilterSummary for the filter row (compact "DD-MM-YYYY" / "from → to" + ✕).
+- WRDataGrid 194 -> 221 lines: dateFilters on due/margin/created, inclusive date-only
+  comparison on the ISO calendar day, empty cells hidden while active, AND-combined with
+  all existing filters, onFilterCount +1 per active date filter, Excel export inherits
+  via `displayed`. "sla" stays out of scope (datetime inside a label).
+- PLATFORM_VERSION V142.
+
+Rehearsals R71/R72 24/24 PASS (real grid in jsdom). R73: V133 36/36, V134 20/20,
+V134.1 15/15, R29 21/21, battery A-E PASS + clean. Health + web typecheck + build-cloud
+PASS; CRLF intact; mobile diff empty.

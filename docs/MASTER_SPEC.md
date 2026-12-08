@@ -3319,3 +3319,52 @@ the marker from both jsonb columns the suite is 20/20.)
 
 Verification: check-code-health PASS, web typecheck PASS, build-cloud PASS, CRLF intact
 on all touched files, git diff touches only web files + docs. No SQL, NEVER pushed.
+
+## Section 191: Overview tables date range filters (V142, mobile V51 unchanged)
+
+SCOPE (locked decision): the three pure date columns of the one shared overview grid
+(WRDataGrid - PM/FJ/LJ all render through it, so one fix lands in all three) get a
+from/to date-range filter: "due" (DueDate), "margin" (MarginDate), "created"
+(CreatedDate). The "sla" column (SLA Target) is a datetime embedded in a label string
+and stays text-filtered only.
+
+MISSION 1 - new component apps/web-portal/components/common/DateRangeFilter.tsx (189
+lines, plain React + Tailwind, no date library; DateInputDDMMYYYY/DateTimeInputDDMMYYYY
+untouched). Exports DateRangeFilter (header-cell calendar icon + popup) and
+DateRangeFilterSummary (filter-row cell). UX exactly as specified: icon button next to
+the sort button, filled bg-blue-600 while a filter is active; popup = month grid (month
+name, < > navigation, weekday initials, day cells, from/to highlighted plus days
+between) + From/To DD-MM-YYYY text fields + Clear. FIRST day click = From and applies
+immediately while the popup stays open; SECOND day click = To (swapped if earlier than
+From) and the popup closes; click outside with only From chosen = single-date filter
+(that calendar day only) and closes; Esc closes keeping the current filter; invalid
+text shows the house red hint "Enter a valid date as DD-MM-YYYY." and never corrupts the
+table; Clear removes both dates. Text fields commit on Enter/blur (From only =
+single-date; From+To = range, normalized if swapped).
+
+MISSION 2 - WRDataGrid integration (194 -> 221 lines, under the 240 target): new state
+dateFilters: Partial<Record<"due"|"margin"|"created", { from: string; to: string }>>
+(ISO YYYY-MM-DD, "" = unset; from-only = that one day). Semantics: inclusive on both
+ends, date-only comparison on the calendar-day part of the ISO value (datetime values
+match by their calendar day); rows with an empty cell in that column are hidden while
+its date filter is active - same as the substring filter. Combines by AND with text
+filters, disputeMode, LJ grouping, sort, column visibility/resize. onFilterCount counts
+one active date filter as 1. The V79 Excel export uses `displayed`, so it inherits the
+range automatically. The filter-row cell for due/margin/created shows the compact
+summary ("03-12-2026" or "01-12-2026 → 07-12-2026") with a small ✕ to clear, instead of
+the generic text input; all other columns keep their text inputs.
+
+REHEARSALS (real WRDataGrid + DateRangeFilter mounted in jsdom, export stubbed):
+R71/R72 24/24 PASS - first click refilters live with popup open + icon active, second
+click closes with the inclusive range, swapped clicks normalize, outside click = single
+day, text From/To + Enter, invalid text hint without corrupting, Esc keeps filter, Clear
+and filter-row ✕ remove it, onFilterCount 1 per date filter, empty-date rows hidden,
+datetime values match by calendar day, all three columns independently, month navigation,
+date AND text filter combine, Excel export receives exactly the filtered rows.
+R73 regression: V133 36/36, V134 20/20, V134.1 15/15, V135 R29 21/21, cafm-battery A-E
+PASS + clean. Mobile untouched (git diff apps/mobile-app empty; vitest not re-run - no
+mobile file changed).
+
+Verification: check-code-health PASS, web typecheck PASS, build-cloud PASS, CRLF intact
+on all touched files, PLATFORM_VERSION V142, MOBILE_APP_VERSION still V51. No SQL, NEVER
+pushed.

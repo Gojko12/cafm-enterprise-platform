@@ -18,9 +18,14 @@ import { WRSignals } from "./WRSignals";
 import { getChecklistProgress, getFollowUpFJsForPM, getParentPM, getUnfavourableStepCount, isPmEligibleForExecutionSignals } from "@/lib/wr-signals";
 import type { SignalTab } from "@/lib/wr-signals";
 import { DateInputDDMMYYYY } from "@/components/common/DateInputDDMMYYYY";
+import { DateRangeFilter, DateRangeFilterSummary } from "@/components/common/DateRangeFilter";
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from "@cafm/shared-schema";
 
 type Column = "id" | "description" | "status" | "percentage" | "signals" | "trade" | "building" | "floor" | "room" | "equipment" | "cost" | "costType" | "craftperson" | "due" | "margin" | "created" | "disputes" | "qa" | "urgency" | "openedBy" | "requestor" | "sla" | "rating";
+// V142 (Section 191): the three pure date columns get a from/to range filter (the "sla"
+// column is a datetime inside a label string and stays text-filtered only).
+type DateColumn = "due" | "margin" | "created";
+const dateColumns: DateColumn[] = ["due", "margin", "created"];
 const columns: { key: Column; label: string }[] = [
   { key: "id", label: "WR ID" }, { key: "description", label: "Title / Description" },
   { key: "status", label: "Status" }, { key: "percentage", label: "Substatus %" },
@@ -40,6 +45,26 @@ export function WRDataGrid({ requests, onOpen, grouped = false, onFilterCount, r
   const { currentRole } = useApp();
   const qa = useQAActions();
   const [filters, setFilters] = useState<Partial<Record<Column, string>>>({});
+  // V142 (Section 191): per-date-column range filters, ISO YYYY-MM-DD, "" = not set; from-only = that single day.
+  const [dateFilters, setDateFilters] = useState<Partial<Record<DateColumn, { from: string; to: string }>>>({});
+  const textFilterCount = (f: Partial<Record<Column, string>>) => Object.values(f).filter((item) => item?.trim()).length;
+  const dateFilterCount = (f: Partial<Record<DateColumn, { from: string; to: string }>>) => dateColumns.filter((key) => f[key] && (f[key]!.from || f[key]!.to)).length;
+  const setDateFilter = (key: DateColumn, from: string, to: string) => {
+    const next = { ...dateFilters, [key]: { from, to } };
+    setDateFilters(next);
+    onFilterCount?.(textFilterCount(filters) + dateFilterCount(next));
+  };
+  // Inclusive on both ends, date-only comparison on the calendar-day part of the ISO value; empty cells hide while active.
+  const dateMatch = (wr: BaseWorkRequest, key: DateColumn) => {
+    const f = dateFilters[key];
+    if (!f || (!f.from && !f.to)) return true;
+    const iso = key === "due" ? wr.DueDate : key === "margin" ? wr.MarginDate : wr.CreatedDate;
+    const day = (iso ?? "").slice(0, 10);
+    if (!day) return false;
+    if (f.from && day < f.from) return false;
+    if (f.to ? day > f.to : day !== f.from) return false;
+    return true;
+  };
   const [selected, setSelected] = useState<string[]>([]);
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [bulkStatus, setBulkStatus] = useState("");
@@ -91,7 +116,7 @@ export function WRDataGrid({ requests, onOpen, grouped = false, onFilterCount, r
   const signalColumn = savedConfig.ordered.find((column) => column.id === "signals")!;
   const primaryColumns = ["id", "percentage"].flatMap((id) => savedConfig.visible.filter((column) => column.id === id));
   const config = { ...savedConfig, visible: [...primaryColumns, signalColumn, ...visibleColumns], width: (id: string) => id === "signals" ? Math.max(240, savedConfig.width(id)) : savedConfig.width(id) };
-  const visible = config.sorted(requests.filter((wr) => (disputeMode !== "only" || (disputeMap.get(wr.WR_ID)?.length ?? 0) > 0) && config.visible.every(({ id }) =>
+  const visible = config.sorted(requests.filter((wr) => (disputeMode !== "only" || (disputeMap.get(wr.WR_ID)?.length ?? 0) > 0) && dateColumns.every((key) => dateMatch(wr, key)) && config.visible.every(({ id }) =>
     value(wr, id as Column).toLowerCase().includes((filters[id as Column] ?? "").trim().toLowerCase()))));
   const groups = grouped ? groupLongJobs(visible) : [];
   const displayed = grouped ? groups.filter((group) => !collapsed.includes(group.key)).flatMap((group) => group.requests) : visible;
@@ -178,12 +203,14 @@ export function WRDataGrid({ requests, onOpen, grouped = false, onFilterCount, r
     </div>}
     <div className="overflow-auto rounded border bg-white"><table className="table-fixed text-left text-xs" style={{ width: config.width("__select") + config.width("__action") + config.visible.reduce((sum, column) => sum + config.width(column.id), 0) }}><colgroup><col style={{width: config.width("__select")}} />{config.visible.map((column) => <col key={column.id} style={{width: config.width(column.id)}} />)}<col style={{width: config.width("__action")}} /></colgroup><thead className="bg-slate-50"><tr>
       <th className="relative p-2" title="Select all visible"><input type="checkbox" aria-label="Select all visible" checked={allVisible} onChange={(event) => setSelected((current) => event.target.checked ? [...new Set([...current, ...displayed.map((wr) => wr.WR_ID)])] : current.filter((id) => !displayed.some((wr) => wr.WR_ID === id)))} /><ResizeHandle label="Selection" width={config.width("__select")} onResize={(width) => config.resize("__select", width)} /></th>
-      {config.visible.map((column) => <th key={column.id} className="relative p-2" title={column.label}><button className="block max-w-full truncate text-left" onClick={() => config.toggleSort(column.id)}>{column.label} {config.sort?.id === column.id ? config.sort.direction === "asc" ? "▲" : "▼" : ""}</button><ResizeHandle label={column.label} width={config.width(column.id)} onResize={(width) => config.resize(column.id, width)} /></th>)}<th className="relative p-2" title="Action"><span className="block truncate">Action</span><ResizeHandle label="Action" width={config.width("__action")} onResize={(width) => config.resize("__action", width)} /></th></tr>
-      <tr><th />{config.visible.map((column) => <th key={column.id} className="p-1"><input aria-label={`Filter ${column.label}`} placeholder="Filter" className="w-full min-w-0 rounded border px-1 py-1" value={filters[column.id as Column] ?? ""} onChange={(event) => {
+      {config.visible.map((column) => <th key={column.id} className="relative p-2" title={column.label}><button className="block max-w-full truncate text-left" onClick={() => config.toggleSort(column.id)}>{column.label} {config.sort?.id === column.id ? config.sort.direction === "asc" ? "▲" : "▼" : ""}</button>{dateColumns.includes(column.id as DateColumn) && <DateRangeFilter label={column.label} from={dateFilters[column.id as DateColumn]?.from ?? ""} to={dateFilters[column.id as DateColumn]?.to ?? ""} onChange={(from, to) => setDateFilter(column.id as DateColumn, from, to)} />}<ResizeHandle label={column.label} width={config.width(column.id)} onResize={(width) => config.resize(column.id, width)} /></th>)}<th className="relative p-2" title="Action"><span className="block truncate">Action</span><ResizeHandle label="Action" width={config.width("__action")} onResize={(width) => config.resize("__action", width)} /></th></tr>
+      <tr><th />{config.visible.map((column) => <th key={column.id} className="p-1">{dateColumns.includes(column.id as DateColumn)
+        ? <DateRangeFilterSummary label={column.label} from={dateFilters[column.id as DateColumn]?.from ?? ""} to={dateFilters[column.id as DateColumn]?.to ?? ""} onClear={() => setDateFilter(column.id as DateColumn, "", "")} />
+        : <input aria-label={`Filter ${column.label}`} placeholder="Filter" className="w-full min-w-0 rounded border px-1 py-1" value={filters[column.id as Column] ?? ""} onChange={(event) => {
         const next = { ...filters, [column.id]: event.target.value };
         setFilters(next);
-        onFilterCount?.(Object.values(next).filter((item) => item?.trim()).length);
-      }} /></th>)}<th /></tr></thead>
+        onFilterCount?.(textFilterCount(next) + dateFilterCount(dateFilters));
+      }} />}</th>)}<th /></tr></thead>
       <tbody>{grouped ? groups.map((group) => <React.Fragment key={group.key}><tr className="border-t bg-slate-100"><th colSpan={config.visible.length + 2} className="p-2" title={`${group.percentage}% · ${group.description} · ${group.track} · ${group.requests.length} LJs · ${group.cost.toLocaleString("en-IE", { style: "currency", currency: "EUR" })}`}>
         <button className="block max-w-full truncate text-left" aria-expanded={!collapsed.includes(group.key)} onClick={() => setCollapsed((current) => current.includes(group.key) ? current.filter((key) => key !== group.key) : [...current, group.key])}>
           {collapsed.includes(group.key) ? "▶" : "▼"} <span className="rounded bg-blue-100 px-2">{group.percentage}%</span> {group.description} · {group.track} · {group.requests.length} LJs · {group.cost.toLocaleString("en-IE", { style: "currency", currency: "EUR" })}
