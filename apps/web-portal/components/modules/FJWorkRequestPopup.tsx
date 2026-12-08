@@ -23,8 +23,8 @@ import { ResizableHistory } from "@/components/common/ResizableHistory";
 import { newestFirst } from "@/lib/history-order";
 import { LocateInBimButton, OpenRoomInBimButton } from "@/components/common/LocateInBim";
 import { PhotoCapture } from "@/components/common/PhotoCapture";
-import { DissatisfactionPanel, RatingEmailModal } from "@/components/modules/FJSatisfactionPanels";
-import { isCompletedFj } from "@/lib/fj-satisfaction";
+import { DissatisfactionPanel, RatingEmailModal, SatisfactionSection } from "@/components/modules/FJSatisfactionPanels";
+import { fjSurveyDue } from "@/lib/fj-satisfaction";
 import { isWrTerminal } from "./scheduler/scheduler-rules";
 import { canCloseWorkRequestAt100 } from "@/lib/wr-transition-rules";
 
@@ -159,7 +159,8 @@ export function FJWorkRequestPopup({ workRequest, onClose, onNavigate, onEscalat
         {parentPM && <div className="mb-3 rounded-xl border border-indigo-300 bg-indigo-50 p-3 text-indigo-900"><strong>🔗 Follow-up of PM #{parentPM.WR_ID}</strong><p>{parentPM.Description}</p>{workRequest.originatingChecklistStepLabel && <p>Checklist step: {workRequest.originatingChecklistStepLabel}</p>}<button type="button" className="mt-1 font-semibold underline" onClick={() => onNavigate(parentPM.WR_ID)}>Open parent PM →</button></div>}
         {(() => { const frozen = getWorkRequestFreezes(workRequest, data.locationFreezes ?? [], localNowIso()); return frozen.length > 0 ? <div className="mb-3"><FreezeBadge freezes={frozen} /></div> : null; })()}        {tab === "Work request details" && <div className="space-y-4">
           <WRDetailsEditor workRequest={workRequest} />
-          {isCompletedFj(workRequest) && <div className="flex items-center gap-2 text-xs">
+          <SatisfactionSection wr={workRequest} />
+          {fjSurveyDue(workRequest) && !parentPM && <div className="flex items-center gap-2 text-xs">
             <button type="button" onClick={() => setRatingMailOpen(true)} className="rounded border bg-white px-3 py-1">✉ Simulate / Open Requestor Rating Email</button>
             <span className="text-slate-500">{workRequest.Satisfaction ? `Survey ${workRequest.Satisfaction.status === "Answered" ? "answered" : "pending"}` : ""}</span>
           </div>}

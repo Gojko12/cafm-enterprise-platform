@@ -35,6 +35,30 @@ export function RatingEmailModal({ wr, onClose }: { wr: BaseWorkRequest; onClose
   );
 }
 
+// V139 (Section 188): compact satisfaction section, shown whenever a survey record
+// exists REGARDLESS of percentage (previously a satisfied answer below 78% was invisible
+// in the popup entirely). Rating/feedback rows live here only - DissatisfactionPanel
+// no longer repeats them.
+export function SatisfactionSection({ wr }: { wr: BaseWorkRequest }) {
+  const survey = wr.Satisfaction;
+  if (!survey) return null;
+  return (
+    <section className="space-y-2 rounded border border-slate-300 bg-white p-3" aria-label="Satisfaction">
+      <h3 className="text-sm font-bold">Satisfaction survey</h3>
+      <dl className="grid grid-cols-2 gap-2 text-xs">
+        <div><dt className="text-slate-500">Status</dt><dd>{survey.status === "Answered" ? "Answered" : "Sent / pending"}</dd></div>
+        <div><dt className="text-slate-500">Sent</dt><dd>{survey.sentAt ? formatDateTimeDDMMYYYY(survey.sentAt) : "—"}</dd></div>
+        <div><dt className="text-slate-500">Sent to</dt><dd>{survey.sentToEmail ?? "—"}</dd></div>
+        {survey.status === "Answered" && <>
+          <div><dt className="text-slate-500">Rating</dt><dd className="text-amber-600">{"★".repeat(survey.ratingStars ?? 0)}{"☆".repeat(5 - (survey.ratingStars ?? 0))} ({survey.satisfactionStatus ?? "—"})</dd></div>
+          <div className="col-span-2"><dt className="text-slate-500">Feedback {survey.feedbackAt ? `(${formatDateTimeDDMMYYYY(survey.feedbackAt)})` : ""}</dt><dd>{survey.feedbackText || "—"}</dd></div>
+          <div><dt className="text-slate-500">Follow-up status</dt><dd>{survey.followUpStatus ?? "—"}</dd></div>
+        </>}
+      </dl>
+    </section>
+  );
+}
+
 export function DissatisfactionPanel({ wr, canEdit, actorName, onReopen }: { wr: BaseWorkRequest; canEdit: boolean; actorName: string; onReopen: () => void }) {
   const { data, setData } = useCafmStore();
   const [method, setMethod] = useState<Method>("Phone Call");
@@ -54,8 +78,7 @@ export function DissatisfactionPanel({ wr, canEdit, actorName, onReopen }: { wr:
         <div><dt className="text-slate-500">Requestor</dt><dd>{wr.RequestorName ?? "—"}</dd></div>
         <div><dt className="text-slate-500">Email</dt><dd>{wr.RequestorEmail ?? "—"}</dd></div>
         <div><dt className="text-slate-500">Phone</dt><dd>{wr.RequestorPhone ?? "—"}</dd></div>
-        <div><dt className="text-slate-500">Rating</dt><dd className="text-amber-600">{"★".repeat(survey.ratingStars ?? 0)}{"☆".repeat(5 - (survey.ratingStars ?? 0))}</dd></div>
-        <div className="col-span-2"><dt className="text-slate-500">Feedback {survey.feedbackAt ? `(${formatDateTimeDDMMYYYY(survey.feedbackAt)})` : ""}</dt><dd>{survey.feedbackText || "—"}</dd></div>
+        {/* V139 (Section 188): rating + feedback render once, in SatisfactionSection. */}
         <div className="col-span-2"><dt className="text-slate-500">Notified</dt><dd className="flex flex-wrap gap-1">{survey.notifiedRecipients.length ? survey.notifiedRecipients.map((email) => <span key={email} className="rounded bg-white px-2 py-0.5 ring-1 ring-red-200">{recipientLabel(data, email)}</span>) : "—"}</dd></div>
       </dl>
       <div className="flex flex-wrap gap-2">

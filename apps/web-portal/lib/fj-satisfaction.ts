@@ -14,7 +14,26 @@ export function getSiteSlaConfig(data: Pick<DemoData, "siteSlaConfig">, siteId: 
   return { ...config, dissatisfactionRecipients: { allTrades: [...SEEDED_DISSATISFACTION_RECIPIENTS.allTrades], byTrade: { ...SEEDED_DISSATISFACTION_RECIPIENTS.byTrade } } };
 }
 
+// V139 (Section 188) decision: isCompletedFj KEEPS its 78% threshold (display predicate
+// only); the survey path moved to fjSurveyDue, which fires only at >= 90% - the team
+// leader sends the FJ to 90% and ONLY THEN the requestor survey goes out.
 export const isCompletedFj = (wr: BaseWorkRequest) => wr.WR_Type === "FJ" && wr.Percentage >= 78 && wr.Percentage <= 100 && wr.WorkRequestStatus !== "Cancelled";
+
+export const fjSurveyDue = (wr: BaseWorkRequest) => wr.WR_Type === "FJ" && wr.Percentage >= 90 && wr.Percentage <= 100 && wr.WorkRequestStatus !== "Cancelled";
+
+// V139 (Section 188): an FJ opened as a follow-up of a PM must NEVER get a survey (the
+// team leader owns those; there is no external requestor). One pass over all WRs:
+// collect the PMs' FollowUpFJIds AND the FJ-side parent links that resolve to a PM
+// (same rule as getParentPM in wr-signals.ts).
+export function collectPmFollowUpFjIds(workRequests: BaseWorkRequest[]): Set<string> {
+  const pmIds = new Set(workRequests.filter((wr) => wr.WR_Type === "PM").map((wr) => wr.WR_ID));
+  const ids = new Set<string>();
+  for (const wr of workRequests) {
+    if (wr.WR_Type === "PM") { for (const id of wr.FollowUpFJIds ?? []) ids.add(id); continue; }
+    if ([wr.ParentPM_WR_ID, wr.ParentWR_ID, wr.parentWrId, wr.sourcePmWrId, wr.OriginWR_ID, wr.OriginatingWR_ID].some((id) => !!id && pmIds.has(id))) ids.add(wr.WR_ID);
+  }
+  return ids;
+}
 
 export function newSurvey(wr: BaseWorkRequest, nowIso: string): SatisfactionSurveyRecord {
   return {
@@ -23,11 +42,14 @@ export function newSurvey(wr: BaseWorkRequest, nowIso: string): SatisfactionSurv
   };
 }
 
-// Idempotent: only FJs at 78%/100% without a survey receive one; returns the same object when nothing changes.
+// Idempotent: only FJs due for a survey (>= 90%, not cancelled, NOT a PM follow-up)
+// without a survey receive one; existing Satisfaction records are never touched.
 export function ensureFjSurveys(data: DemoData): DemoData {
-  if (!data.workRequests.some((wr) => isCompletedFj(wr) && !wr.Satisfaction)) return data;
+  const followUpIds = collectPmFollowUpFjIds(data.workRequests);
+  const due = (wr: BaseWorkRequest) => fjSurveyDue(wr) && !followUpIds.has(wr.WR_ID) && !wr.Satisfaction;
+  if (!data.workRequests.some(due)) return data;
   const now = new Date().toISOString();
-  return { ...data, workRequests: data.workRequests.map((wr) => isCompletedFj(wr) && !wr.Satisfaction ? { ...wr, Satisfaction: newSurvey(wr, now) } : wr) };
+  return { ...data, workRequests: data.workRequests.map((wr) => due(wr) ? { ...wr, Satisfaction: newSurvey(wr, now) } : wr) };
 }
 
 export function resolveDissatisfactionRecipients(config: SiteSlaConfig, trade: string | undefined): string[] {

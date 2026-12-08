@@ -1550,3 +1550,27 @@ Rehearsals R47-R50 on embedded PG + gateway + real route (live-shaped state): 21
 with mutation-id dedupe and zero loss / wedge replay green / old schema still rejects
 live truth). Web regressions re-run green: V133 36/36, V134 20/20, V134.1 15/15. Mobile
 vitest unchanged vs HEAD (76 pass, 32 pre-existing env failures).
+
+V139 Section 188 fj satisfaction survey trigger at 90 and pm follow-up exclusion.
+WEB-ONLY (git diff names only web-portal files; mobile stays V50); no SQL; never pushed.
+
+- Mission 0 finding: the live Answered dissatisfaction test record ("Test123") is on
+  FJ 2026000086 (100%, Closed, NOT a PM follow-up), not on 2026000933 (absent from the
+  state copy; it is the phone-created 50% follow-up of PM 2026000008 with no survey).
+  197 seed 78% FJs carry old Answered records - all untouched.
+- fj-satisfaction.ts: new fjSurveyDue (FJ, 90-100%, not Cancelled) drives ensureFjSurveys;
+  isCompletedFj keeps 78% for display only; new collectPmFollowUpFjIds (one pass, both
+  directions incl. FollowUpFJIds) excludes PM follow-up FJs from surveys at any %.
+- FJWorkRequestPopup: rating-email button only when fjSurveyDue && !parentPM; new
+  SatisfactionSection in the details tab renders whenever wr.Satisfaction exists (any %),
+  incl. Satisfied answers (previously invisible below 78%).
+- FJSatisfactionPanels: new SatisfactionSection (status/sent/stars/feedback/follow-up);
+  DissatisfactionPanel keeps follow-up + reopen controls, no duplicated rating/feedback.
+- rate-fj page hardened: rejects missing token (previously passed), wrong token, and
+  WRs without a survey; correct-token flow and second-submission block unchanged.
+
+Rehearsals R51-R56 on embedded PG + gateway + real route: 25/25 PASS (old code surveys at
+78%, new none below 90; PM follow-ups never surveyed; token matrix; no data mutation on
+fixtures AND on the live-shaped full state; visibility renders at 50%).
+Regression R55: V133 36/36, V134 20/20, V134.1 15/15, battery A-E PASS + clean.
+check-code-health + web typecheck + build-cloud PASS, PLATFORM_VERSION V139, CRLF intact.

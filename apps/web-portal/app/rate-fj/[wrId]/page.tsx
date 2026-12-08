@@ -20,8 +20,12 @@ export default function RateFjPage() {
 
   if (!wr) return <div className="mx-auto max-w-xl p-8">Fast Job {wrId} was not found.</div>;
   const survey = wr.Satisfaction;
-  if (token && survey && survey.token !== token) return <div className="mx-auto max-w-xl p-8">This rating link is invalid or expired.</div>;
-  if (survey?.status === "Answered" || done) {
+  // V139 (Section 188) hardening: a submission is accepted ONLY through the legitimate
+  // link - the WR must have a survey AND the URL must carry its exact token. A missing
+  // or wrong token is rejected (previously a missing token passed).
+  if (!survey) return <div className="mx-auto max-w-xl p-8">This Fast Job has no satisfaction survey. Rating links are only issued for sent surveys.</div>;
+  if (!token || survey.token !== token) return <div className="mx-auto max-w-xl p-8">This rating link is invalid or expired.</div>;
+  if (survey.status === "Answered" || done) {
     return <div className="mx-auto max-w-xl p-8 space-y-2"><h1 className="text-xl font-bold">Thank you for your feedback</h1><p className="text-sm text-slate-600">Your rating for {wr.WR_ID} has been recorded{survey?.feedbackAt ? ` on ${formatDateTimeDDMMYYYY(survey.feedbackAt)}` : ""}.</p></div>;
   }
 

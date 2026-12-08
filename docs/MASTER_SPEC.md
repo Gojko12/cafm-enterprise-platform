@@ -3130,3 +3130,72 @@ Verification: check-code-health PASS, web-portal `npm run typecheck` PASS, mobil
 `npx tsc --noEmit` PASS (pre-existing TS2307 only), mobile `npm run build` PASS,
 `node scripts/build-cloud.cjs` PASS. CRLF intact (version.ts/sw.js stay LF by
 convention). No SQL touched, NEVER pushed.
+
+## Section 188: FJ satisfaction survey trigger at 90 + PM follow-up exclusion + survey visibility (V139, mobile V50 unchanged)
+
+Business rules (Gregor, 08-12, confirmed): the requestor survey is sent when the team
+leader approves the FJ to 90% (NOT at 78%); an FJ opened as a follow-up of a PM NEVER gets
+a survey (the team leader owns those; no external requestor). FJ = small work < 750 EUR.
+
+MISSION 0 FINDING (diagnostic, live-state copy via embedded PG + real route; nothing
+modified): the live "Answered" dissatisfaction test record is NOT on 2026000933.
+2026000933 does not exist in the state copy at all (it is the phone-created FJ shown at
+50% in Gregor's screenshots, follow-up of PM 2026000008, no survey). The record with the
+V137.1-verification test answer (feedbackText "Test123") is on **FJ 2026000086**, WR_Type
+FJ, **Percentage 100, status Closed**, NOT a PM follow-up (no parent/origin fields):
+token 2026000086-9457hupw, sentAt 2026-11-20T13:28:25.065Z, status "Answered",
+satisfactionStatus "Dissatisfied", ratingStars 1, feedbackText "Test123",
+feedbackAt 2026-11-22T20:41:44.453Z, followUpStatus "Needs_Follow_Up", notifiedRecipients
+[yvonne.becker, mark.meyer, claudia.fischer @esa.example]. Separately, 197 seed FJs at 78%
+carry Answered dissatisfaction records (token fj-esoc-door-done-seed) - the 78%-era
+surveys the old trigger created; all left untouched. The only 50%-with-survey record in
+the copy was a V138 rehearsal artifact, not live data.
+
+CHANGES (web-only; no mobile file, no SQL, no schema change):
+- lib/fj-satisfaction.ts: NEW `fjSurveyDue(wr)` = FJ AND Percentage in [90,100] AND status
+  !== "Cancelled". `isCompletedFj` deliberately KEEPS its 78% threshold (display
+  predicate only; its single caller, the popup rating button, was re-gated). NEW
+  `collectPmFollowUpFjIds(workRequests)` - one pass collecting every PM's FollowUpFJIds
+  plus FJ-side parent links that resolve to a PM (same rule as getParentPM in
+  wr-signals.ts). `ensureFjSurveys` now creates surveys only for FJs that are
+  fjSurveyDue AND not in the follow-up set AND have no Satisfaction yet; idempotent,
+  never touches existing records.
+- components/modules/FJWorkRequestPopup.tsx: the "Simulate / Open Requestor Rating
+  Email" button gate is now `fjSurveyDue(workRequest) && !parentPM` (was isCompletedFj);
+  renders the new <SatisfactionSection> in the "Work request details" tab.
+- components/modules/FJSatisfactionPanels.tsx: NEW `SatisfactionSection` - compact
+  satisfaction block shown WHENEVER wr.Satisfaction exists, regardless of percentage
+  (status, sent date, sent-to, and when Answered: stars + verdict + feedback comment/date
+  + follow-up status). Satisfied answers are now visible too. DissatisfactionPanel keeps
+  its follow-up/reopen controls but no longer repeats the rating/feedback rows (rendered
+  exactly once, in SatisfactionSection).
+- app/rate-fj/[wrId]/page.tsx: hardened - submission accepted ONLY when the WR has a
+  survey AND the URL carries its exact token; missing token (previously passed), wrong
+  token, and no-survey WRs are all rejected; an already-Answered survey still shows the
+  thank-you page (second submission blocked). Legitimate link flow unchanged
+  (FJSatisfactionPanels RatingEmailModal always appends ?token=).
+
+REHEARSALS (embedded PG 55994 + mini-PostgREST gateway 4100 + real dev route 3000;
+25/25 PASS): R51 old code creates a survey at 78% (bug reproduced), new code: nothing at
+78/89%, exactly one Sent_Pending survey with token and sentToEmail=requestor at 90% and
+100%; R52 PM follow-up FJs (both FollowUpFJIds-listed and FJ-side-linked) get NO survey at
+78/90/100% while a normal 100% FJ does, and getParentPM resolves both directions;
+R53 rendered rate-fj page: correct token -> form; token removed -> rejected; wrong token
+-> rejected; no-survey WR -> rejected; legitimate dissatisfied submit -> Answered +
+fjNotifications with V137.1 composite-key ids fjn-<wrId>-<recipient>; second submission
+blocked; R54 fixtures + live-shaped full state: every pre-existing Satisfaction record
+byte-identical after repeated ensureFjSurveys incl. save/load round-trips, no deletions,
+idempotent, new surveys only on due non-follow-up FJs (live state: 0 changes); R56
+SatisfactionSection renders at 50% for both Dissatisfied and Satisfied answers, empty
+when no survey; red panel intact and no duplicated comment.
+
+REGRESSION (R55): V133 36/36, V134 20/20, V134.1 15/15, cafm-battery A-E PASS (+clean),
+V139 rehearsal 25/25. (Two suite hiccups during the run were rehearsal-DB pollution from
+the battery's own records - re-seeding fj_notifications and re-running restored green;
+the route does not import fj-satisfaction, confirmed by grep.) Mobile untouched:
+`git diff --stat` names only web-portal files, so mobile vitest output is definitionally
+unchanged.
+
+Verification: check-code-health PASS, web `npm run typecheck` PASS, `node
+scripts/build-cloud.cjs` PASS, PLATFORM_VERSION "V139", CRLF intact on every touched
+file. No SQL, NEVER pushed.
