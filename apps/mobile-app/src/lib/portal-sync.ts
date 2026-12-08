@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  BaseWorkRequestSchema, BuildingSchema, FloorSchema, RoomSchema, EquipmentSchema,
+  BuildingSchema, FloorSchema, RoomSchema, EquipmentSchema,
   PM_ChecklistStandardSchema, PM_ScheduleSchema, SuppressedPmOccurrenceSchema, BlueprintAuditEntrySchema,
   LocationFreezeSchema, SiteIdSchema, UserAccessProfileSchema,
   SiteStakeholderTeamSchema, SiteCoordinationRequirementSchema, PmCoordinationRecordSchema,
@@ -19,8 +19,10 @@ import { AuditCampaignSchema, AuditFindingSchema, AuditInspectionSchema, AuditSe
 import { AuditAssuranceSchema, EquipmentInspectionSheetSchema, completeEquipmentInspection, defaultKmisConfig } from "../../../web-portal/lib/equipment-inspection";
 import { seedSiteData } from "../../../web-portal/lib/demo-seed";
 import { migratePmState } from "../../../web-portal/lib/pm-orders";
-
-const workRequestSchema = z.custom<BaseWorkRequest>((value) => BaseWorkRequestSchema.safeParse(value).success);
+import { liveWorkRequestSchema, syncParseError } from "./live-work-request";
+// V138 (Section 187): validate synced/queued WRs against the live server truth, not the
+// stricter compile-time schema (CreatedBy / Activity actorName/actorRole may be absent).
+const workRequestSchema = liveWorkRequestSchema;
 const stateSchema = z.object({
   buildings: z.array(z.custom<Building>((value) => BuildingSchema.safeParse(value).success)),
   floors: z.array(z.custom<Floor>((value) => FloorSchema.safeParse(value).success)),
@@ -49,11 +51,9 @@ const stateSchema = z.object({
   try { return migratePmState(state); }
   catch (error) { context.addIssue({ code: "custom", message: error instanceof Error ? error.message : "Invalid PM blueprint family state." }); return z.NEVER; }
 });
-// V126 (Section 175): the delta-read envelope the server may answer with instead of the full state.
-// V127 (Section 176): every response also carries the admin sync control.
+// V126 (Section 175): delta-read envelope; V127 (Section 176): every response also carries the admin sync control.
 const syncControlSchema = z.object({ mode: z.enum(["normal", "readonly", "reload"]), reloadEpoch: z.number().int().nonnegative(), message: z.string() }).optional();
 const responseSchema = z.object({ revision: z.number().int().nonnegative(), state: stateSchema.nullable(), unchanged: z.boolean().optional(), delta: deltaReadSchema.optional(), syncControl: syncControlSchema });
-// V94/V116/V117: knownRevisions + SyncRequestError live in ./sync-delta-push (file-cap split).
 const stepSchema = z.object({
   AuditId: z.string().min(1), StepId: z.string().min(1), WR_ID: z.string().min(1),
   Action: z.enum(["PASS", "FAIL", "UPDATE_VALUE"]), Result: z.union([z.string(), z.number(), z.boolean()]).optional(),
@@ -142,7 +142,7 @@ export async function request(site: SiteId, person: string, method: "GET" | "POS
   }
   if (data === null) throw new SyncRequestError(`Synchronization failed: the portal returned an empty response (HTTP ${response.status}).`, response.status);
   const parsed = responseSchema.safeParse(data);
-  if (!parsed.success) throw new Error("The portal returned invalid synchronization data.");
+  if (!parsed.success) throw syncParseError(data, parsed);
   // V127 (Section 176): cache the sync control carried by every ok response; the
   // IndexedDB-touching apply (draft discard + resync) runs in synchronizePortalOnce.
   if (parsed.data.syncControl) setMobileSyncControl(site, parsed.data.syncControl);

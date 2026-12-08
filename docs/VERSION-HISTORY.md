@@ -1519,3 +1519,34 @@ Rehearsals R41-R46 all green (incl. exact live repro R41, forced 23505 surfacing
 R44, R46: V133 36/36, V134 20/20, V134.1 15/15, R29 21/21, R31-35 16/16, R36-39 9/9,
 battery A-E + clean). check-code-health + typecheck + build-cloud ok, CRLF intact.
 No push, no SQL.
+
+V138 Section 187: mobile V50 release and schema drift repair. MOBILE-ONLY fix; no SQL;
+never pushed.
+
+- Mission 0 (evidence): the V49 phone wedge ("The portal returned invalid synchronization
+  data.") is NOT caused by SatisfactionSurveyRecordSchema - the full dissatisfaction
+  record parses cleanly. The rejecting fields are BaseWorkRequestSchema's required
+  `CreatedBy` (work-requests.ts:258) and `Activity[*].actorName/actorRole` (:418-419):
+  the server route stores WR records loosely (catchall), so phone-flushed FJs arrive with
+  created_by NULL and some Activity entries lack actorRole; one such record rejects the
+  whole workRequests array in the phone's z.custom(safeParse). Reproduced offline on a
+  live-state copy: 9/787 WRs rejected by the strict schema, all on those two fields;
+  schema source identical between the V49-release commit (0f6907f/V133) and HEAD - the
+  drift is data-side (V134-V137.1 write path), not schema-side.
+- apps/mobile-app/src/lib/live-work-request.ts (NEW): normalizeLiveWorkRequest fills only
+  the drifted fields, then the full strict schema runs; liveWorkRequestSchema +
+  firstWorkRequestIssue + syncParseError (names the first offending WR in the console).
+- portal-sync.ts: workRequestSchema = liveWorkRequestSchema; parse-failure branch throws
+  syncParseError(data, parsed). 600-line cap held. IndexedDB name/stores/queue format
+  UNCHANGED - the 7 queued items (FJs 2026000934/2026000935) survive the update + flush.
+- Release: MOBILE_APP_VERSION V49->V50, sw.js cache cafm-mobile-v49->v50 (both LF),
+  PLATFORM_VERSION -> V138. build-cloud exports the V50 bundle to public/mobile.
+- Drift size honestly: zero compile errors (mobile/shared-schema sources byte-identical
+  to the V49 release); the whole drift is the runtime strictness mismatch. Mobile vite
+  build green; web typecheck green; code-health green; build-cloud green.
+
+Rehearsals R47-R50 on embedded PG + gateway + real route (live-shaped state): 21/21 PASS
+(old schema fails the same input / new schema passes full+delta / 7-item queue flushes
+with mutation-id dedupe and zero loss / wedge replay green / old schema still rejects
+live truth). Web regressions re-run green: V133 36/36, V134 20/20, V134.1 15/15. Mobile
+vitest unchanged vs HEAD (76 pass, 32 pre-existing env failures).

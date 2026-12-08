@@ -3057,3 +3057,76 @@ R44 forced 23505 -> 409 naming SQLSTATE+constraint in body/log, client classifie
 permanent with zero conflict attempts, R45 real 549 conflict unchanged. R46 full
 regression green (V133 36/36, V134 20/20, V134.1 15/15, V135 R29 21/21, V136
 R31-R35 16/16, V137 R36-R39 9/9, battery A-E + clean). No SQL changed; mobile V49.
+
+## Section 187: mobile V50 release and schema drift repair (V138, mobile V50)
+
+Context (live, 08-12): after the V137.1 fj_notifications fix landed, the first-ever
+dissatisfaction record reached the live state and the V49 phone wedged offline: every
+sync answers HTTP 200 but the phone bundle rejects the CONTENT ("The portal returned
+invalid synchronization data.", portal-sync.ts responseSchema.safeParse) on BOTH the
+delta fast path and the full-sync fallback; 7 items queued offline (FJs 2026000934 /
+2026000935 exist only on the phone). Nothing was lost; the server was fine.
+
+MISSION 0 FINDING (evidence, offline repro against a copy of the live state served by
+the real route): the rejecting schema is NOT SatisfactionSurveyRecordSchema - the full
+dissatisfaction record (status "Answered", satisfactionStatus "Dissatisfied", ratingStars,
+feedbackText/feedbackAt, followUpStatus "Needs_Follow_Up", notifiedRecipients,
+followUpNotes) parses CLEANLY through the current SatisfactionSurveyRecordSchema. The
+actual rejecting fields are in BaseWorkRequestSchema (packages/shared-schema/src/
+work-requests.ts), which is STRICTER than the server's record truth (the state route
+validates WR records with a catchall `workRequestRecord`):
+- `CreatedBy: z.string().min(1)` (line 258) - phone-flushed FJs are stored with the typed
+  `created_by` column NULL, so the assembled record has no CreatedBy -> rejected.
+- `Activity[*].actorName / actorRole: z.string()` (lines 418-419) - Activity entries
+  without actorName/actorRole -> rejected.
+The phone validates EVERY synced WR with `z.custom(BaseWorkRequestSchema.safeParse)`
+(portal-sync.ts), so ONE such record rejects the whole workRequests array and every
+future sync dies. Reproduced offline: 9 of 787 live-shaped WRs rejected by the strict
+schema (2026000001-0004, 2026000082-0083, 2026990001-0003), all on exactly those two
+fields; the strict schema is IDENTICAL between the V49-release commit (0f6907f, V133 -
+the last commit where MOBILE_APP_VERSION was bumped) and HEAD, so the drift is on the
+DATA side (server write path V134-V137.1 stores looser truth), not the schema source.
+
+FIX (mobile only; shared-schema and web semantics untouched):
+- NEW apps/mobile-app/src/lib/live-work-request.ts: `normalizeLiveWorkRequest` fills only
+  the drifted fields (CreatedBy -> "unknown", Activity actorName/actorRole -> "") and
+  runs the FULL strict BaseWorkRequestSchema on the normalized copy;
+  `liveWorkRequestSchema` = z.custom over that; `firstWorkRequestIssue` +
+  `syncParseError` name the first offending WR + zod path in the console when a response
+  is still rejected, so future drift is diagnosable on the phone.
+- portal-sync.ts: `workRequestSchema = liveWorkRequestSchema` (line count held at the
+  600 cap by collapsing two comment lines); the parse-failure branch now throws
+  `syncParseError(data, parsed)`. IndexedDB database name, object stores and queued-item
+  format are UNCHANGED - the 7 queued items survive the app update and flush afterwards.
+- Drift size honestly: ZERO compile errors (`npx tsc --noEmit` in apps/mobile-app shows
+  only the pre-existing TableColumns TS2307; apps/mobile-app and packages/shared-schema
+  sources are byte-identical to the V49-release commit) - the entire drift is the
+  runtime schema-strictness mismatch above. `npm run build` (vite) green.
+
+RELEASE: MOBILE_APP_VERSION 'V49' -> 'V50' (apps/mobile-app/src/version.ts, LF),
+service-worker cache `cafm-mobile-v49:` -> `cafm-mobile-v50:` (public/sw.js, LF),
+PLATFORM_VERSION -> "V138". build-cloud re-exports the V50 bundle to
+apps/web-portal/public/mobile (sw cache cafm-mobile-v50 confirmed in the built output).
+
+REHEARSALS (embedded PG 55994 db v1351 + mini-PostgREST gateway 4100 + real dev route
+3000, live-shaped state incl. full dissatisfaction records):
+- R47: OLD strict schema FAILS the live-shaped full state (9 WRs rejected - reproduces
+  the exact "invalid synchronization data" wedge); NEW mobile responseSchema PASSES the
+  same full state (787/787 WRs), the delta envelope, and the dissatisfaction-carrying WR.
+- R48 queue persistence/flush: pre-upgrade 7-item queue (2 phone-only FJs + step +
+  session + assignment + photo) flushed through the NEW bundle: synced=7 failed=0, both
+  FJs landed server-side with content, step/session/photo/assignment merged, all 7
+  mutation ids recorded, queue marked SYNCED in (fake) IndexedDB zero loss; re-flush
+  dedupes (no server write, revision unchanged).
+- R49 wedge replay on the NEW build: phone FJ push green -> web dissatisfaction edit via
+  the real route (rev bump) -> phone re-sync GREEN (no parse rejection), phone renders
+  the FJ WITH the dissatisfaction record; newest full state still parses.
+- R50: old schema still rejects the live truth (the wedge cause), new schema accepts
+  every WR; web regression suites re-run green (V133 36/36, V134 20/20, V134.1 15/15);
+  mobile vitest identical to HEAD (76 passed / 32 pre-existing env failures, unchanged
+  by this fix). V138 rehearsal total: 21/21 PASS.
+
+Verification: check-code-health PASS, web-portal `npm run typecheck` PASS, mobile
+`npx tsc --noEmit` PASS (pre-existing TS2307 only), mobile `npm run build` PASS,
+`node scripts/build-cloud.cjs` PASS. CRLF intact (version.ts/sw.js stay LF by
+convention). No SQL touched, NEVER pushed.
