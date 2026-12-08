@@ -229,7 +229,7 @@ export function FloorPlanViewer() {
             <p className="text-sm text-gray-600">
               {selectedFloor.GrossAreaM2} m² • {roomsInFloor.length} rooms
             </p>
-            {locatedRoom && equipment && <p className="text-sm text-blue-700">Equipment {equipment.EquipmentCode} is located in highlighted room {locatedRoom.RoomCode}; its exact position is not recorded.{locatedRoom.PolygonSource === "Demo" || locatedRoom.PolygonSource === "CAD Sample" ? " This is demonstration geometry, not a surveyed floor plan." : ""}</p>}
+            {locatedRoom && equipment && <p className="text-sm text-blue-700">Equipment {equipment.EquipmentCode} is located in highlighted room {locatedRoom.RoomCode}; its exact position is not recorded.{locatedRoom.PolygonSource === "Demo" || locatedRoom.PolygonSource === "CAD Sample" ? " This is sample geometry, not a surveyed floor plan." : ""}</p>}
           </div>
           <div className="flex items-center gap-4">
             <CadUpload floor={selectedFloor} />

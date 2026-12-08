@@ -52,7 +52,7 @@ export function GroundStationsWorkspace() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-xl font-semibold">Ground Stations <span className="text-sm font-normal text-slate-500">ESTRACK remote sites &amp; 3D captures</span></h1>
-          <p className="text-xs text-slate-500">Remote antenna stations of the CAFM estate and their Gaussian-splats plan (demo scope).</p>
+          <p className="text-xs text-slate-500">Remote antenna stations of the CAFM estate and their Gaussian-splats plan.</p>
         </div>
         <div className="flex rounded border bg-white text-sm">
           <button type="button" aria-pressed={tab === "stations"} onClick={() => setTab("stations")}
@@ -84,7 +84,7 @@ export function GroundStationsWorkspace() {
             {!station && <p className="text-sm text-slate-500">No station matches the search.</p>}
             <p className="flex items-start gap-1 rounded border border-slate-200 bg-slate-50 p-2 text-[11px] text-slate-600">
               <Info size={12} className="mt-0.5 shrink-0" />
-              <span>ESA&apos;s ESTRACK core network: seven ESA-owned stations in seven countries, operated by the Network Operations Centre at ESOC (public ESA material, November 2026). Commercial partner stations (KSAT, SSC, Goonhilly…) run by contract and are not catalogued here. Catalogue is read-only for the demo; promoting a station to a full CAFM site is the next step.</span>
+              <span>ESA&apos;s ESTRACK core network: seven ESA-owned stations in seven countries, operated by the Network Operations Centre at ESOC (public ESA material, November 2026). Commercial partner stations (KSAT, SSC, Goonhilly…) run by contract and are not catalogued here. The catalogue is read-only.</span>
             </p>
           </div>
 

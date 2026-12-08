@@ -1,10 +1,11 @@
-import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { gunzipSync, gzipSync } from "node:zlib";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { upsertMarkInStepText } from "@/lib/ifc-step-mark";
 import { authorizeSyncRequest } from "@/lib/server-auth";
+import { resolveBimModelStorage, type ObjectStorage } from "@/lib/server/object-storage";
 import { LEGACY_SITE_ALIAS, normalizeSiteId } from "@cafm/shared-schema";
 
 export const runtime = "nodejs";
@@ -35,6 +36,8 @@ const patchSchema = z.object({
 });
 
 function storageDirectory() {
+  // V143 (Section 192): legacy instance-disk path - kept ONLY as the lazy-migration
+  // reader for pre-V143 uploads. Never written anymore (Render wipes it on deploy).
   return path.join(process.cwd(), ".data", "bim");
 }
 
@@ -44,6 +47,13 @@ function bundledDirectory() {
 
 function storedModelPath(siteId: string, buildingId: string, compressed: boolean) {
   return path.join(storageDirectory(), `${siteId}__${buildingId}.ifc${compressed ? ".gz" : ""}`);
+}
+
+/** Durable store: public Supabase Storage bucket "bim-models", path <siteId>/<buildingId>.ifc.gz. */
+const bucketObjectPath = (siteId: string, buildingId: string) => `${siteId}/${buildingId}.ifc.gz`;
+
+function bimStorage(): ObjectStorage | null {
+  return resolveBimModelStorage(MAX_UPLOAD_BYTES);
 }
 
 function reply(body: unknown, status = 200) {
@@ -69,13 +79,13 @@ interface BimModelMetadata {
   uncompressedBytes?: number;
   compressed: boolean;
   source: "uploaded" | "bundled";
+  /** Where the browser fetches the bytes: /bim/<file> for bundled, the bucket public URL for uploads. */
+  url: string;
 }
 
-interface ResolvedModelFile {
-  filePath: string;
-  compressed: boolean;
-  source: "uploaded" | "bundled";
-}
+type ResolvedModelFile =
+  | { kind: "disk"; filePath: string; compressed: boolean; source: "uploaded" | "bundled" }
+  | { kind: "bucket"; storage: ObjectStorage; objectPath: string; compressed: boolean; source: "uploaded"; sizeBytes?: number; updatedAt?: string };
 
 function parseModelFileName(entry: string): { baseName: string; compressed: boolean } | null {
   if (entry.endsWith(".ifc.gz")) return { baseName: entry.slice(0, -7), compressed: true };
@@ -92,7 +102,7 @@ async function safeReadDir(directory: string): Promise<string[]> {
   }
 }
 
-async function describe(filePath: string, base: Omit<BimModelMetadata, "updatedAt" | "sizeBytes" | "uncompressedBytes">): Promise<BimModelMetadata> {
+async function describe(filePath: string, base: Omit<BimModelMetadata, "updatedAt" | "sizeBytes" | "uncompressedBytes" | "url">): Promise<Omit<BimModelMetadata, "url">> {
   const info = await stat(filePath);
   let uncompressedBytes: number | undefined;
   if (base.compressed) {
@@ -102,7 +112,40 @@ async function describe(filePath: string, base: Omit<BimModelMetadata, "updatedA
   return { ...base, updatedAt: info.mtime.toISOString(), sizeBytes: info.size, uncompressedBytes };
 }
 
-/** Lists uploaded site models plus every bundled model in public/bim (*.ifc and *.ifc.gz). */
+/**
+ * V143 (Section 192): lazy migration of pre-V143 instance-disk uploads into the
+ * durable bucket. On first sight of a legacy .data/bim file it is uploaded to
+ * <alias>/<building>.ifc.gz; the local copy is intentionally LEFT in place
+ * (never delete what we cannot restore). Returns the migrated entries.
+ */
+async function migrateLegacyDiskModels(storage: ObjectStorage, alias: string): Promise<BimModelMetadata[]> {
+  const migrated: BimModelMetadata[] = [];
+  const prefix = `${alias}__`;
+  for (const entry of await safeReadDir(storageDirectory())) {
+    if (!entry.startsWith(prefix)) continue;
+    const parsed = parseModelFileName(entry.slice(prefix.length));
+    if (!parsed || !idSchema.safeParse(parsed.baseName).success) continue;
+    const objectPath = bucketObjectPath(alias, parsed.baseName);
+    try {
+      if (await storage.get(objectPath)) continue; // already durable
+      const diskBytes = await readFile(path.join(storageDirectory(), entry));
+      const gz = parsed.compressed ? diskBytes : gzipSync(diskBytes, { level: 6 });
+      await storage.put(objectPath, new Uint8Array(gz), "application/gzip");
+      const info = await stat(path.join(storageDirectory(), entry));
+      migrated.push({
+        siteId: alias, buildingId: parsed.baseName, fileName: objectPath,
+        updatedAt: info.mtime.toISOString(), sizeBytes: gz.length,
+        uncompressedBytes: parsed.compressed ? gzipUncompressedBytes(diskBytes) : diskBytes.length,
+        compressed: true, source: "uploaded", url: storage.publicUrl(objectPath),
+      });
+    } catch (error) {
+      console.error(`BIM legacy migration failed for ${entry}`, error);
+    }
+  }
+  return migrated;
+}
+
+/** Lists bundled public/bim files, storage-bucket objects, and lazily migrated legacy disk files. */
 async function listModels(siteId: string): Promise<BimModelMetadata[]> {
   const models = new Map<string, BimModelMetadata>();
   // Bundled defaults first; site uploads override them below.
@@ -111,22 +154,46 @@ async function listModels(siteId: string): Promise<BimModelMetadata[]> {
     if (!parsed || !idSchema.safeParse(parsed.baseName).success) continue;
     const existing = models.get(parsed.baseName);
     if (existing && !existing.compressed) continue; // plain .ifc beats .ifc.gz for the same id
-    models.set(parsed.baseName, await describe(path.join(bundledDirectory(), entry), {
+    models.set(parsed.baseName, { ...await describe(path.join(bundledDirectory(), entry), {
       siteId, buildingId: parsed.baseName, fileName: entry, compressed: parsed.compressed, source: "bundled",
-    }));
+    }), url: `/bim/${encodeURIComponent(entry)}` });
   }
+  const storage = bimStorage();
   for (const alias of siteAliases(siteId)) {
-  const prefix = `${alias}__`;
-  for (const entry of await safeReadDir(storageDirectory())) {
-    if (!entry.startsWith(prefix)) continue;
-    const parsed = parseModelFileName(entry.slice(prefix.length));
-    if (!parsed || !idSchema.safeParse(parsed.baseName).success) continue;
-    const existing = models.get(parsed.baseName);
-    if (existing?.source === "uploaded" && existing.compressed && !parsed.compressed) continue;
-    models.set(parsed.baseName, await describe(path.join(storageDirectory(), entry), {
-      siteId, buildingId: parsed.baseName, fileName: entry, compressed: parsed.compressed, source: "uploaded",
-    }));
-  }
+    if (storage) {
+      // Durable bucket listing (tolerated: a broken bucket must not hide bundled models).
+      await storage.ensure().catch((error) => console.error("BIM bucket ensure failed", error));
+      const prefix = `${alias}/`;
+      const objects = await storage.list(prefix).catch(() => []);
+      for (const object of objects) {
+        const parsed = parseModelFileName(object.name.slice(prefix.length));
+        if (!parsed || !idSchema.safeParse(parsed.baseName).success) continue;
+        const existing = models.get(parsed.baseName);
+        if (existing?.source === "uploaded" && existing.compressed && !parsed.compressed) continue;
+        models.set(parsed.baseName, {
+          siteId, buildingId: parsed.baseName, fileName: object.name,
+          updatedAt: object.updatedAt ?? "", sizeBytes: object.sizeBytes ?? 0,
+          compressed: parsed.compressed, source: "uploaded", url: storage.publicUrl(object.name),
+        });
+      }
+      // Lazy migration: legacy disk files appear as bucket objects from now on.
+      for (const migratedEntry of await migrateLegacyDiskModels(storage, alias)) {
+        models.set(migratedEntry.buildingId, { ...migratedEntry, siteId });
+      }
+    } else {
+      // No Supabase backend configured: legacy disk listing stays as the reader.
+      const prefix = `${alias}__`;
+      for (const entry of await safeReadDir(storageDirectory())) {
+        if (!entry.startsWith(prefix)) continue;
+        const parsed = parseModelFileName(entry.slice(prefix.length));
+        if (!parsed || !idSchema.safeParse(parsed.baseName).success) continue;
+        const existing = models.get(parsed.baseName);
+        if (existing?.source === "uploaded" && existing.compressed && !parsed.compressed) continue;
+        models.set(parsed.baseName, { ...await describe(path.join(storageDirectory(), entry), {
+          siteId, buildingId: parsed.baseName, fileName: entry, compressed: parsed.compressed, source: "uploaded",
+        }), url: "" });
+      }
+    }
   }
   return [...models.values()].sort((a, b) => a.buildingId.localeCompare(b.buildingId));
 }
@@ -142,31 +209,61 @@ async function exists(filePath: string): Promise<boolean> {
 }
 
 async function resolveModelFile(siteId: string, buildingId: string): Promise<ResolvedModelFile | null> {
-  const candidates: ResolvedModelFile[] = [
+  const storage = bimStorage();
+  if (storage) {
+    for (const alias of siteAliases(siteId)) {
+      const objectPath = bucketObjectPath(alias, buildingId);
+      const bytes = await storage.get(objectPath).catch(() => null);
+      if (bytes) {
+        const objects = await storage.list(`${alias}/`).catch(() => []);
+        const meta = objects.find((object) => object.name === objectPath);
+        return { kind: "bucket", storage, objectPath, compressed: true, source: "uploaded" as const, sizeBytes: meta?.sizeBytes ?? bytes.length, updatedAt: meta?.updatedAt };
+      }
+    }
+  }
+  const diskCandidates: ResolvedModelFile[] = [
     ...siteAliases(siteId).flatMap((alias) => [
-      { filePath: storedModelPath(alias, buildingId, true), compressed: true, source: "uploaded" as const },
-      { filePath: storedModelPath(alias, buildingId, false), compressed: false, source: "uploaded" as const },
+      { kind: "disk" as const, filePath: storedModelPath(alias, buildingId, true), compressed: true, source: "uploaded" as const },
+      { kind: "disk" as const, filePath: storedModelPath(alias, buildingId, false), compressed: false, source: "uploaded" as const },
     ]),
-    { filePath: path.join(bundledDirectory(), `${buildingId}.ifc`), compressed: false, source: "bundled" },
-    { filePath: path.join(bundledDirectory(), `${buildingId}.ifc.gz`), compressed: true, source: "bundled" },
+    { kind: "disk" as const, filePath: path.join(bundledDirectory(), `${buildingId}.ifc`), compressed: false, source: "bundled" as const },
+    { kind: "disk" as const, filePath: path.join(bundledDirectory(), `${buildingId}.ifc.gz`), compressed: true, source: "bundled" as const },
   ];
-  for (const candidate of candidates) {
-    if (await exists(candidate.filePath)) return candidate;
+  for (const candidate of diskCandidates) {
+    if (candidate.kind === "disk" && await exists(candidate.filePath)) return candidate;
   }
   return null;
 }
 
-/** Persists the model as compressed `.ifc.gz` (atomic replace), dropping stale plain copies. */
-async function saveCompressedModel(siteId: string, buildingId: string, gzBytes: Buffer | Uint8Array) {
-  await mkdir(storageDirectory(), { recursive: true });
-  const destination = storedModelPath(siteId, buildingId, true);
-  const temporary = `${destination}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(temporary, gzBytes);
-  await rename(temporary, destination);
-  const legacyPlain = storedModelPath(siteId, buildingId, false);
-  if (await exists(legacyPlain)) await unlink(legacyPlain).catch(() => undefined);
-  const info = await stat(destination);
+async function readResolved(resolved: ResolvedModelFile): Promise<Uint8Array> {
+  if (resolved.kind === "bucket") return (await resolved.storage.get(resolved.objectPath)) ?? new Uint8Array();
+  return new Uint8Array(await readFile(resolved.filePath));
+}
+
+async function statResolved(resolved: ResolvedModelFile): Promise<{ updatedAt: string; sizeBytes: number }> {
+  if (resolved.kind === "bucket") {
+    return { updatedAt: resolved.updatedAt ?? new Date().toISOString(), sizeBytes: resolved.sizeBytes ?? (await readResolved(resolved)).length };
+  }
+  const info = await stat(resolved.filePath);
   return { updatedAt: info.mtime.toISOString(), sizeBytes: info.size };
+}
+
+/**
+ * V143 (Section 192): persists the model as compressed `.ifc.gz` in the durable
+ * "bim-models" bucket (replace = delete + put, atomic per building). The instance
+ * disk is never written; without a Supabase backend the save refuses with a clear
+ * 503 instead of silently landing on the wiped Render disk.
+ */
+async function saveCompressedModel(siteId: string, buildingId: string, gzBytes: Buffer | Uint8Array) {
+  const storage = bimStorage();
+  if (!storage) throw new Error("BIM_MODEL_STORAGE_UNAVAILABLE: durable BIM storage requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY on the server (bucket bim-models).");
+  await storage.ensure();
+  const objectPath = bucketObjectPath(siteId, buildingId);
+  await storage.delete(objectPath);
+  await storage.put(objectPath, new Uint8Array(gzBytes), "application/gzip");
+  const objects = await storage.list(`${siteId}/`).catch(() => []);
+  const meta = objects.find((object) => object.name === objectPath);
+  return { updatedAt: meta?.updatedAt ?? new Date().toISOString(), sizeBytes: meta?.sizeBytes ?? gzBytes.length };
 }
 
 export async function GET(request: Request) {
@@ -181,16 +278,18 @@ export async function GET(request: Request) {
     if (!buildingId.success) return reply({ error: "Invalid buildingId." }, 400);
     const resolved = await resolveModelFile(siteId.data, buildingId.data);
     if (!resolved) return reply({ error: `No .ifc model is stored for ${buildingId.data}.` }, 404);
-    const info = await stat(resolved.filePath);
+    const info = await statResolved(resolved);
     if (url.searchParams.get("download") !== "1") {
-      const content = resolved.compressed ? await readFile(resolved.filePath) : null;
+      const content = resolved.compressed ? await readResolved(resolved) : null;
       return reply({ model: {
-        siteId: siteId.data, buildingId: buildingId.data, fileName: path.basename(resolved.filePath),
-        updatedAt: info.mtime.toISOString(), sizeBytes: info.size, compressed: resolved.compressed,
-        uncompressedBytes: content ? gzipUncompressedBytes(content) : info.size, source: resolved.source,
+        siteId: siteId.data, buildingId: buildingId.data,
+        fileName: resolved.kind === "bucket" ? resolved.objectPath : path.basename(resolved.filePath),
+        updatedAt: info.updatedAt, sizeBytes: info.sizeBytes, compressed: resolved.compressed,
+        uncompressedBytes: content ? gzipUncompressedBytes(Buffer.from(content)) : info.sizeBytes, source: resolved.source,
+        url: resolved.kind === "bucket" ? resolved.storage.publicUrl(resolved.objectPath) : `/bim/${encodeURIComponent(resolved.kind === "disk" ? path.basename(resolved.filePath) : "")}`,
       } });
     }
-    const content = await readFile(resolved.filePath);
+    const content = await readResolved(resolved);
     // `rawIfc=1` / `gunzip=1` always deliver a standard uncompressed .ifc (used by the
     // "Download .IFC (with EQ IDs)" button and as a DecompressionStream fallback).
     const wantRaw = url.searchParams.get("rawIfc") === "1" || url.searchParams.get("gunzip") === "1";
@@ -203,10 +302,10 @@ export async function GET(request: Request) {
         "Content-Disposition": `attachment; filename="${buildingId.data}.ifc${sendCompressed ? ".gz" : ""}"`,
         "Cache-Control": "no-store",
         "X-BIM-Source": resolved.source,
-        "X-BIM-Updated-At": info.mtime.toISOString(),
+        "X-BIM-Updated-At": info.updatedAt,
         ...(sendCompressed ? {
           "X-BIM-Compressed": "gzip",
-          ...(gzipUncompressedBytes(content) !== undefined ? { "X-BIM-Uncompressed-Bytes": String(gzipUncompressedBytes(content)) } : {}),
+          ...(gzipUncompressedBytes(Buffer.from(content)) !== undefined ? { "X-BIM-Uncompressed-Bytes": String(gzipUncompressedBytes(Buffer.from(content))) } : {}),
         } : {}),
       },
     });
@@ -259,10 +358,16 @@ export async function POST(request: Request) {
     const saved = await saveCompressedModel(upload.siteId, upload.buildingId, gzBytes);
     return reply({ ok: true, model: {
       siteId: upload.siteId, buildingId: upload.buildingId,
-      fileName: `${upload.siteId}__${upload.buildingId}.ifc.gz`,
+      fileName: `${upload.siteId}/${upload.buildingId}.ifc.gz`,
       ...saved, uncompressedBytes: stepBytes.length, compressed: true, source: "uploaded" as const,
+      url: bimStorage()?.publicUrl(bucketObjectPath(upload.siteId, upload.buildingId)) ?? "",
     } });
   } catch (error) {
+    if (error instanceof Error && error.message.includes("BIM_MODEL_STORAGE_UNAVAILABLE")) {
+      return reply({ error: "Durable BIM storage is not configured on this server (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY, bucket bim-models). The upload was NOT saved to the ephemeral instance disk." }, 503);
+    }
+    // V143: bucket bootstrap failures (V86 401/403 hint) surface to the caller, not just the log.
+    if (error instanceof Error && error.message.includes("bim-models")) return reply({ error: error.message }, 500);
     console.error("Could not persist the BIM model", error);
     return reply({ error: "Could not persist the uploaded .ifc model." }, 500);
   }
@@ -279,8 +384,8 @@ export async function PATCH(request: Request) {
   try {
     const resolved = await resolveModelFile(payload.siteId, payload.buildingId);
     if (!resolved) return reply({ error: `No .ifc model is stored for ${payload.buildingId}.` }, 404);
-    const content = await readFile(resolved.filePath);
-    const stepText = (resolved.compressed ? gunzipSync(content) : content).toString("utf8");
+    const content = await readResolved(resolved);
+    const stepText = (resolved.compressed ? gunzipSync(Buffer.from(content)) : Buffer.from(content)).toString("utf8");
     const { text, action } = upsertMarkInStepText(stepText, {
       ifcGlobalId: payload.ifcGlobalId,
       expressId: payload.expressId,

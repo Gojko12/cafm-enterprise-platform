@@ -8,8 +8,16 @@
 // 2b - which closes the public-bucket finding from the readiness report).
 // Records keep internal storage paths; provider public URLs are a
 // transitional 2a compatibility surface and disappear in 2b.
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import type { Dirent } from "node:fs";
 import path from "node:path";
+
+export interface StoredObject {
+  /** Object key inside the bucket (full path, prefix included). */
+  name: string;
+  sizeBytes?: number;
+  updatedAt?: string;
+}
 
 export interface ObjectStorage {
   readonly kind: "supabase" | "local";
@@ -21,6 +29,8 @@ export interface ObjectStorage {
   get(storagePath: string): Promise<Uint8Array<ArrayBuffer> | null>;
   /** Removes the object; a missing object is not an error. */
   delete(storagePath: string): Promise<void>;
+  /** Lists the objects under a prefix (keys returned in full, prefix included). */
+  list(prefix: string): Promise<StoredObject[]>;
   /** Transitional 2a compatibility: the direct read URL (Supabase only; local storage is private-by-default). */
   publicUrl(storagePath: string): string;
 }
@@ -68,6 +78,24 @@ class SupabaseStorageAdapter implements ObjectStorage {
   async delete(storagePath: string) {
     await fetch(`${this.url}/storage/v1/object/${this.bucket}/${storagePath}`, { method: "DELETE", headers: { apikey: this.key, Authorization: `Bearer ${this.key}` } });
   }
+  async list(prefix: string) {
+    // V143 (Section 192): bucket listing for the BIM model catalogue.
+    const response = await fetch(`${this.url}/storage/v1/object/list/${this.bucket}`, {
+      method: "POST",
+      headers: { apikey: this.key, Authorization: `Bearer ${this.key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ prefix, limit: 1000, offset: 0, sortBy: { column: "name", order: "asc" } }),
+    });
+    if (!response.ok) return [];
+    const entries = await response.json();
+    if (!Array.isArray(entries)) return [];
+    return entries
+      .filter((entry): entry is { name: string; updated_at?: string; metadata?: { size?: number } } => !!entry && typeof entry === "object" && typeof (entry as { name?: unknown }).name === "string")
+      .map((entry) => ({
+        name: entry.name.startsWith(prefix) ? entry.name : `${prefix}${entry.name}`,
+        sizeBytes: typeof entry.metadata?.size === "number" ? entry.metadata.size : undefined,
+        updatedAt: typeof entry.updated_at === "string" ? entry.updated_at : undefined,
+      }));
+  }
   publicUrl(storagePath: string) {
     return `${this.url}/storage/v1/object/public/${this.bucket}/${storagePath}`;
   }
@@ -97,6 +125,18 @@ class LocalFileStorageAdapter implements ObjectStorage {
     try { await unlink(this.resolve(storagePath)); }
     catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
   }
+  async list(prefix: string) {
+    const dir = path.join(this.root, path.normalize(prefix).replace(/^([/\\])+/, ""));
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => [] as Dirent[]);
+    const out: StoredObject[] = [];
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const full = path.join(dir, entry.name);
+      const info = await stat(full).catch(() => null);
+      out.push({ name: `${prefix}${entry.name}`, sizeBytes: info?.size, updatedAt: info?.mtime.toISOString() });
+    }
+    return out;
+  }
   publicUrl(): string { throw new Error("Local file storage is private-by-default; serve files through the authorized /api/files route (WP-3 phase 2b)."); }
 }
 
@@ -112,4 +152,17 @@ export function resolveObjectStorage(): ObjectStorage {
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
   if (url && key) return new SupabaseStorageAdapter(url.replace(/\/+$/, ""), key, "cad-plans", 25 * 1024 * 1024);
   return new LocalFileStorageAdapter();
+}
+
+// V143 (Section 192): the BIM model bucket "bim-models" is durable Supabase
+// Storage only - unlike cad-plans there is NO local fallback, because the old
+// .data/bim disk store was the durability bug (wiped on every deploy). Returns
+// null when no Supabase backend is configured so the route can answer a clear
+// 503 instead of silently writing to instance disk.
+export function resolveBimModelStorage(fileSizeLimitBytes: number): ObjectStorage | null {
+  if (process.env.CAFM_OBJECT_STORAGE === "local") return null;
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
+  if (!url || !key) return null;
+  return new SupabaseStorageAdapter(url.replace(/\/+$/, ""), key, "bim-models", fileSizeLimitBytes);
 }

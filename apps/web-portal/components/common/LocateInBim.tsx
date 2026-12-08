@@ -15,6 +15,8 @@ export interface BimModelInfo {
   uncompressedBytes?: number;
   compressed?: boolean;
   source: "uploaded" | "bundled";
+  /** V143 (Section 192): where the browser fetches the bytes - /bim/<file> (bundled) or the bucket public URL (uploaded). */
+  url?: string;
 }
 
 const modelCache = new Map<string, Promise<BimModelInfo[]>>();

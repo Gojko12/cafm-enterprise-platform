@@ -1643,3 +1643,25 @@ Web-only; mobile stays V51; no SQL; never pushed.
 Rehearsals R71/R72 24/24 PASS (real grid in jsdom). R73: V133 36/36, V134 20/20,
 V134.1 15/15, R29 21/21, battery A-E PASS + clean. Health + web typecheck + build-cloud
 PASS; CRLF intact; mobile diff empty.
+
+V143 Section 192 bim model storage durability uploaded model detection and copy cleanup.
+Web-only; mobile stays V51; no SQL; never pushed.
+
+- M1: uploads persist to the public Supabase Storage bucket "bim-models"
+  (<siteId>/<building>.ifc.gz) via the V86 pattern (object-storage.ts gained list() and
+  resolveBimModelStorage(); no local fallback - POST without a backend answers 503).
+  .data/bim stays only as the lazy-migration reader (uploaded on first list sight, local
+  copy kept). List merges bundled + bucket + migrated and carries a per-entry url;
+  ISIZE footer kept; replace = delete+put; 200MB cap/gzip/plain-beats-gz/aliases kept.
+  Route 297 -> 402 lines. Bucket-create 401/403 hint surfaces in the POST response.
+- M2: RoomRegistry probes the /api/bim-models catalogue (bundled + uploaded) instead of
+  HEAD /bim/, and the per-room check fetches the list entry's url (V101 DecompressionStream
+  path reused); caveat + tooltip twin removed. 490 -> 498 lines. BimModelInfo gained url.
+- M3: copy cleanup (strings only) in ConditionMap (false "does not render IFC" claim
+  removed), FloorPlanViewer ("sample geometry, not a surveyed floor plan"),
+  GroundStationsWorkspace (demo-scope + roadmap sentences removed, read-only kept).
+
+Rehearsals: R74 16/16 PASS (durability, migration, wipe-survival, 403 hint), R75/R76
+11/11 PASS (rendered RoomRegistry in jsdom), regression V133 36/36, V134 20/20, V134.1
+15/15, R29 21/21, battery 7/7 + clean. Health + typecheck + build-cloud PASS; CRLF
+intact; mobile diff empty; PLATFORM_VERSION V143.

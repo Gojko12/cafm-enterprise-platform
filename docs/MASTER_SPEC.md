@@ -3368,3 +3368,60 @@ mobile file changed).
 Verification: check-code-health PASS, web typecheck PASS, build-cloud PASS, CRLF intact
 on all touched files, PLATFORM_VERSION V142, MOBILE_APP_VERSION still V51. No SQL, NEVER
 pushed.
+
+## Section 192: BIM model storage durability + uploaded-model detection + copy cleanup (V143, mobile V51 unchanged)
+
+MISSION 1 (durable storage): uploads now persist to the PUBLIC Supabase Storage bucket
+"bim-models" at <siteId>/<buildingId>.ifc.gz via the V86 Storage API pattern
+(GET /storage/v1/bucket first, else POST create, "already exists|duplicate" tolerated,
+401/403 -> clear SUPABASE_SERVICE_ROLE_KEY hint that now surfaces in the POST response).
+The seam lives in lib/server/object-storage.ts: resolveBimModelStorage(limit) returns a
+SupabaseStorageAdapter for bucket bim-models (200 MB limit) or null when no Supabase
+backend is configured - no local fallback, because the old .data/bim instance disk was
+the durability bug (wiped on every Render deploy). The ObjectStorage interface gained
+list(prefix); cad-plans/files callers are unchanged. The .data/bim path remains ONLY as
+the lazy-migration reader: on first list sight of a legacy file it is uploaded to the
+bucket and the local copy is deliberately left in place. app/api/bim-models/route.ts
+(297 -> 402 lines, under the 600 cap): the list merges bundled public/bim + bucket
+objects + migrated legacy files and every entry carries a `url` (/bim/<file> for bundled,
+bucket public URL for uploads); single-model GET keeps the gzip ISIZE footer read, bucket
+objects report the storage-provided size; download/PATCH serve and write through the
+bucket (replace = delete + put per building; no DELETE endpoint); 200 MB cap, client
+gzip, plain-beats-gz, SITE-0x normalization all unchanged. POST without a configured
+backend answers 503 and never touches instance disk.
+
+MISSION 2 (RoomRegistry integrity): the building coverage probe now reads the
+/api/bim-models catalogue (bundled + uploaded) instead of HEAD /bim/<bl>.ifc.gz, and the
+per-room "Check rooms against model" fetches the model content from the list entry's url
+(bucket public URL for uploads, /bim/ for bundled) and unpacks it with the unchanged
+V101 DecompressionStream path (plain .ifc entries are read as text). The caveat
+"runtime-uploaded models are not detected" and its tooltip twin are removed; wizard
+wording now says "A BIM model covers its building." etc. BimModelInfo gained optional
+`url`. RoomRegistry 490 -> 498 lines (under the 550 module cap).
+
+MISSION 3 (copy, strings only): ConditionMap drops the false "The current BIM viewer
+does not render IFC models." and says honestly that pins show the asset's room, polygons
+are the stored floor geometry, and sample/imported geometry is not a surveyed floor
+plan. FloorPlanViewer: "This is sample geometry, not a surveyed floor plan."
+GroundStationsWorkspace: "(demo scope)" and the "promoting a station ... next step"
+roadmap sentence removed; the read-only statement and the public ESA ESTRACK description
+kept. Grep gate: zero occurrences of "does not render IFC" / "demo scope" /
+"demonstration geometry" / "read-only for the demo" in components.
+
+REHEARSALS (embedded PG + storage-emulating gateway + real dev route 3000, rendered
+jsdom where stated): R74 16/16 PASS - bucket auto-created once (already-exists tolerated),
+upload lands as bucket object, list shows source=uploaded with bucket url, download
+serves raw IFC with X-BIM-Source: uploaded, after deleting .data/bim the model is still
+listed and downloadable, a planted legacy disk file is migrated on first list (local
+copy kept), bundled entries unchanged with ISIZE footer, single-model GET keeps the
+footer, bucket-create 403 surfaces the SUPABASE_SERVICE_ROLE_KEY hint. R75/R76 11/11
+PASS - rendered RoomRegistry: caveat gone, "No BIM model" tab counts only the
+model-less building, uploaded model counts as coverage, scan fetches the bucket public
+URL, R-TEST marked "exists in the model" and R-OTHER "does NOT exist in the model",
+bundled S01-BL-1 still covered; ConditionMap renders the new wording. R76 regression:
+V133 36/36, V134 20/20, V134.1 15/15, V135 R29 21/21, cafm-battery 7/7 PASS + clean;
+mobile diff empty (vitest untouched).
+
+Verification: check-code-health PASS, web typecheck PASS, build-cloud PASS, CRLF intact
+on all touched files, PLATFORM_VERSION V143, MOBILE_APP_VERSION still V51, .data/ stays
+gitignored. No SQL, NEVER pushed.
