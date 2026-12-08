@@ -1,5 +1,6 @@
 "use client";
 import { FieldUpdateBadges } from "./FieldUpdateBadges";
+import { FJStatusTransitions } from "./FJStatusTransitions";
 import { EquipmentAssociationBadges } from "./equipment/EquipmentAssociations";
 
 import React, { useEffect, useState } from "react";
@@ -163,6 +164,8 @@ export function FJWorkRequestPopup({ workRequest, onClose, onNavigate, onEscalat
           <button aria-label="Close FJ Details Popup" onClick={onClose} className="rounded px-3 py-2 text-xl hover:bg-slate-100">×</button></div>
       </header>
       <FieldUpdateBadges wr={workRequest} />
+      {/* V141 (Section 190): prompt renders at popup ROOT so it fires from whichever tab changed the status. */}
+      {surveyPromptOpen && <SurveyPromptModal wr={workRequest} onClose={() => setSurveyPromptOpen(false)} />}
       <nav className="flex shrink-0 gap-1 border-b bg-white px-3 pt-2" aria-label="Fast Job detail tabs">
         {tabs.map((item) => <button key={item} role="tab" aria-label={item} title={item} aria-selected={tab === item} onClick={() => setTab(item)}
           className={`flex min-w-0 flex-1 items-center justify-center gap-1 rounded-t-md border px-3 py-2 text-xs font-medium whitespace-nowrap ${tab === item ? "border-blue-600 bg-blue-50 font-semibold text-blue-800" : "border-transparent text-slate-600 hover:bg-slate-50"}`}><span className="min-w-0 truncate">{item}</span>{item === "Checklist - Smart PM" && unfavourableCount > 0 && <span className="shrink-0 rounded-full bg-rose-100 px-1.5 text-rose-900">{unfavourableCount}</span>}</button>)}
@@ -178,7 +181,6 @@ export function FJWorkRequestPopup({ workRequest, onClose, onNavigate, onEscalat
           </div>}
           <DissatisfactionPanel wr={workRequest} canEdit={canFollowUp} actorName={actorName} onReopen={() => { update((wr) => ({ ...wr, Percentage: 50, WorkRequestStatus: "Issued", WorkRequestSubstatus: "Issued", Satisfaction: wr.Satisfaction ? { ...wr.Satisfaction, followUpStatus: "In_Progress" } : wr.Satisfaction }), `FJ reopened for rework after dissatisfaction feedback by ${actorName}`); }} />
           {ratingMailOpen && <RatingEmailModal wr={workRequest} onClose={() => setRatingMailOpen(false)} />}
-          {surveyPromptOpen && <SurveyPromptModal wr={workRequest} onClose={() => setSurveyPromptOpen(false)} />}
           {group("Fast Job Details", <>
             {field("WR ID", workRequest.WR_ID)}{field("Job ID", workRequest.JobID)}
             {field("Work request status", workRequest.WorkRequestStatus)}{field("Work request substatus", `${workRequest.Percentage}% ${workRequest.WorkRequestSubstatus}`)}
@@ -232,9 +234,7 @@ export function FJWorkRequestPopup({ workRequest, onClose, onNavigate, onEscalat
             <p className="mt-2 text-sm text-slate-600">Materials total: {(workRequest.SpareParts ?? []).reduce((total, item) => total + item.quantity * item.unitCostEur, 0).toFixed(2)} EUR</p>
             <label className="mt-3 block text-sm">Actual Cost (EUR)<input type="number" min="0" value={workRequest.ActualCostEur ?? 0} onChange={(e) => update((wr) => ({ ...wr, ActualCostEur: Number(e.target.value) }))} className="ml-3 w-36 rounded border px-2 py-1" /></label>
           </section>
-          <div className="flex flex-wrap gap-2">{[
-            ["Cancel WR (27%)", 27], ["On Hold (55%)", 55], ["Technically Completed (78%)", 78], ["Team Leader Approved (90%)", 90], ["Complete (100%)", 100],
-          ].map(([label, percent]) => <button key={label} title={percent === 90 && !canApproveWorkRequestAt90(workRequest) ? "Team Leader Approved (90%) is only available at Technically Completed (78%)." : percent === 100 && !canCloseWorkRequestAt100(workRequest) ? "Complete (100%) is only available after Team Leader Approved (90%)." : undefined} disabled={transitionsLocked || (percent === 78 && !permissions?.canCompleteWR78) || (percent === 90 && !permissions?.canCloseWR100) || (percent === 100 && (!permissions?.canCloseWR100 || !canCloseWorkRequestAt100(workRequest)))} onClick={() => transition(Number(percent), String(label))} className="rounded bg-slate-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-40">{label}</button>)}
+          <div className="flex flex-wrap gap-2"><FJStatusTransitions wr={workRequest} transitionsLocked={transitionsLocked} canCompleteWR78={!!permissions?.canCompleteWR78} canCloseWR100={!!permissions?.canCloseWR100} onTransition={transition} />
             {(workRequest.Percentage === 27 || workRequest.Percentage === 29) && <button type="button" disabled={!permissions?.canReopenCancelledWR} title={permissions?.canReopenCancelledWR ? "Restore this cancelled Fast Job back to 50% Issued." : "Your role does not include the Reopen Cancelled WR permission."} onClick={restoreCancelled} className="rounded border border-blue-600 bg-white px-3 py-2 text-sm font-semibold text-blue-800 disabled:opacity-40">↺ Restore to 50% Issued</button>}
             <button disabled={!permissions?.canCreateLJ} onClick={() => {
               if (!permissions?.canCreateLJ) { window.alert("Permission required to create a Long Job."); return; }

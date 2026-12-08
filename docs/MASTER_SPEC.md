@@ -3270,3 +3270,52 @@ Verification: check-code-health PASS, web typecheck PASS, mobile tsc PASS (pre-e
 TableColumns TS2307 only), shared-schema build+tsc PASS, mobile vite build PASS,
 build-cloud PASS (built public/mobile carries V51 + cafm-mobile-v51), CRLF intact
 everywhere (version.ts/sw.js LF by convention). No SQL, NEVER pushed.
+
+## Section 190: FJ status button direction coloring + survey prompt placement (V141, mobile V51 unchanged)
+
+MISSION 1 (direction coloring, FJ popup): the transition row (Cancel 27 / On Hold 55 /
+Technically Completed 78 / Team Leader Approved 90 / Complete 100) moved into a new
+component apps/web-portal/components/modules/FJStatusTransitions.tsx and is grouped by
+workRequest.Percentage into three directions with a data-direction attribute:
+BEHIND (percent < current, plus Cancel 27 / On Hold 55 at any non-current percentage -
+backward-neutral) = amber outline `border-amber-400 bg-amber-100 text-amber-900` and a
+tooltip suffix "Moves this Fast Job back to X%." (or "Backward action (cancel / hold).");
+CURRENT (===) = `bg-blue-600 ring-2 ring-blue-300 ring-offset-1` + " ●" suffix and
+tooltip "Current status (X%)."; AHEAD (>) = unchanged forward look `bg-slate-700`.
+All V140 disabled/permission/tooltip rules are byte-identical (transitionsLocked
+[27,29,100], 78 needs canCompleteWR78, 90 needs canCloseWR100 + exactly-78 via
+canApproveWorkRequestAt90, 100 needs canCloseWR100 + exactly-90 via
+canCloseWorkRequestAt100); only the visual grouping and tooltip suffixes were added.
+The WR cards' 90-at-78 / 100-at-90 buttons stay forward-only (unchanged) - they are
+already direction-unambiguous.
+
+MISSION 2 (prompt placement): SurveyPromptModal moved from the "Work request details"
+tab block to the popup ROOT (FJWorkRequestPopup, right after <FieldUpdateBadges />), so
+the 78 -> 90 approval on the "Labor, parts & Completion" tab opens the prompt
+immediately, regardless of the active tab. The V140 trigger rule is unchanged:
+percentage === 90 && (parentPM || !workRequest.RequestorEmail) -> surveyPromptOpen.
+Card path decision (documented per brief): the WorkRequestCards 90 button only exists
+for requestType === "PM" records; PMs are not Fast Jobs and fjSurveyDue is FJ-only, so
+no survey prompt is needed or possible there - no card change, nothing left silent.
+createSurveyForRequest / ensureFjSurveys / rate-fj / SatisfactionSection / V139-V140
+survey rules untouched.
+
+MISSION 3: everything else untouched. Web-only change; mobile stays V51 (no mobile file
+changed); no SQL; PLATFORM_VERSION V141.
+
+REHEARSALS (embedded PG 55994 + gateway 4100 + real dev route 3000): R68/R69 15/15 PASS -
+rendered popup at 50 shows 27/55 behind (amber) + 78/90/100 ahead (slate) with nothing
+current; at 78 the 78 button is current (blue + ring + ●), 27/55/78 behind-or-current,
+90/100 ahead; disabled/permission/tooltip rules unchanged; 78->90 approval of a PM
+follow-up FJ performed ON the "Labor, parts & Completion" tab opens SurveyPromptModal
+immediately (person pick creates a Sent_Pending survey with token; typed email and No
+work; close = No); a normal FJ with requestor gets no prompt.
+R70 regression: V133 36/36, V134 20/20, V134.1 15/15, V135 R29 21/21, V139 25/25,
+V140 20/20, cafm-battery A-E PASS + clean. (R16's first re-run FAIL was rehearsal-DB
+pollution, not a code regression: the constant marker "R16-failed-save" from an old
+run persisted in work_requests' wide `activity` column and was re-served by whole-row
+ok-saves; an isolated probe proved the hung save 504s and never lands - after cleaning
+the marker from both jsonb columns the suite is 20/20.)
+
+Verification: check-code-health PASS, web typecheck PASS, build-cloud PASS, CRLF intact
+on all touched files, git diff touches only web files + docs. No SQL, NEVER pushed.

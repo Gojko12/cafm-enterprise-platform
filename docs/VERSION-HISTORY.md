@@ -1605,3 +1605,23 @@ reproduces the tombstoned-gap pick). R67: V133 36/36, V134 20/20, V134.1 15/15, 
 battery A-E PASS + clean; mobile vitest failing set identical to HEAD (pre-existing env
 failures only). Health + web/mobile typecheck + schema build + vite build + build-cloud
 all PASS; built bundle carries V51/v51; CRLF intact.
+
+V141 Section 190 fj status button direction coloring and survey prompt placement.
+Web-only; mobile stays V51; no SQL; never pushed.
+
+- M1: FJ popup transition row extracted to components/modules/FJStatusTransitions.tsx
+  with direction coloring (data-direction): BEHIND = amber outline + "Moves this Fast
+  Job back to X%." tooltip (Cancel 27 / On Hold 55 always behind unless current),
+  CURRENT = bg-blue-600 + ring + " ●", AHEAD = unchanged slate-700. All V140
+  disabled/permission/tooltip rules unchanged.
+- M2: SurveyPromptModal moved from the details-tab block to the popup ROOT, so the
+  78->90 approval on the "Labor, parts & Completion" tab opens the prompt immediately;
+  V140 trigger rule unchanged. Card 90-button is PM-only and PMs are not FJs, so no
+  prompt is needed there (documented in spec Sec 190).
+- PLATFORM_VERSION V141.
+
+Rehearsals R68/R69 15/15 PASS; R70 regression V133 36/36, V134 20/20, V134.1 15/15,
+R29 21/21, V139 25/25, V140 20/20, battery A-E PASS + clean (R16 false-FAIL traced to
+stale rehearsal-DB marker in work_requests.activity, not code; isolated probe proved
+the hung save 504s and never lands). Health + web typecheck + build-cloud PASS; CRLF
+intact; diff touches only web files + docs.
