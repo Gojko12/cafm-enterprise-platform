@@ -1497,3 +1497,25 @@ Rehearsals: R36-R39 9/9 (old bundle reproduces the silent-null bug; new code fix
 it; loud FAILED on total read failure; both 409 shapes logged safely). R40:
 V133 36/36, V134 20/20, V134.1 15/15, V135 R29 21/21, V136 R31-R35 16/16, battery
 green. check-code-health + typecheck + build-cloud ok, CRLF intact. No push.
+
+V137.1 (Section 186 hotfix) fj notification composite-key merge + save-rejection
+surfacing. WEB-ONLY; no SQL; mobile stays V49.
+
+- wr-patches.ts: COLLECTION_KEYS per-kind identity (fjNotifications -> wrId+recipient,
+  others keep id); new upsertRecordsByKeys (replace on key match, newest createdAt
+  wins); used by server applyDeltaPatches AND client buildPatchDelta. Same
+  (wrId,recipient) with a different id now REPLACES - the wedged edit lands, no SQL
+  repair needed (the PK held).
+- database.ts: save-RPC 409 is conflict-null only when the body says so; any other
+  save-RPC PostgREST error (4/5xxxx code, any HTTP status) throws with body +
+  saveRejected attached. Non-save 409s keep the null rule (sync-log upsert intact).
+- route.ts: saveRejected -> 409 "Save rejected by the database: <SQLSTATE> <msg>" +
+  details, log line [cafm-save-rejected] with sqlstate + constraint. Line cap held.
+- stuck-change.ts + cafm-store.tsx: databaseRejectionReason + staleSaveEscalation
+  (mid-save 409 without revision >=2 attempts) = PERMANENT banner with the server's
+  reason, no conflict loop. Real 549 conflict path unchanged (V137 convergence).
+
+Rehearsals R41-R46 all green (incl. exact live repro R41, forced 23505 surfacing
+R44, R46: V133 36/36, V134 20/20, V134.1 15/15, R29 21/21, R31-35 16/16, R36-39 9/9,
+battery A-E + clean). check-code-health + typecheck + build-cloud ok, CRLF intact.
+No push, no SQL.

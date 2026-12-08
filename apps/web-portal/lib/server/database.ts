@@ -78,6 +78,19 @@ const SUPABASE_TIMEOUT_MS = Math.max(1000, Number(process.env.CAFM_SUPABASE_TIME
 // instead of 120 s. saveSitePartial passes this as the request's AbortSignal.
 export const SAVE_RPC_TIMEOUT_MS = Math.max(1000, Math.min(Number(process.env.CAFM_SAVE_RPC_TIMEOUT_MS ?? 45000), SUPABASE_TIMEOUT_MS));
 
+// V137.1: PostgREST error bodies look like { code, message, details, hint } - the
+// message carries the constraint name (e.g. 'duplicate key value violates unique
+// constraint "fj_notifications_pkey"').
+export function postgrestErrorText(body: unknown): string {
+  if (body && typeof body === "object") {
+    const r = body as Record<string, unknown>;
+    const code = typeof r.code === "string" ? r.code : "";
+    const message = typeof r.message === "string" ? r.message : "";
+    return [code, message].filter(Boolean).join(" ") || "the database refused the save";
+  }
+  return String(body ?? "the database refused the save").slice(0, 300);
+}
+
 export async function supabaseRequest(storage: SupabaseBackend, query: string, init: RequestInit = {}) {
   const response = await fetch(`${storage.url}${query}`, {
     ...init,
@@ -86,14 +99,34 @@ export async function supabaseRequest(storage: SupabaseBackend, query: string, i
     cache: "no-store",
   });
   if (!response.ok) {
-    if (response.status === 409) return null;
+    // V137.1 (Section 186 hotfix): a 409 on a SAVE rpc is the revision-conflict null
+    // ONLY when the body says so; any other save-409 is a DATABASE rejection (e.g.
+    // 23505 fj_notifications_pkey) and throws with the parsed body attached so the
+    // route can name the SQLSTATE + constraint. Non-save 409s (sync-log upsert etc.)
+    // keep the plain null rule unchanged.
+    if (response.status === 409) {
+      if (!query.startsWith("/rpc/cafm_save_state")) return null;
+      const conflictText = await response.text();
+      if (conflictText.includes("State has changed; reload and resolve the conflict.")) return null;
+      let parsedConflict: unknown = conflictText;
+      try { parsedConflict = JSON.parse(conflictText); } catch { /* keep raw text */ }
+      throw Object.assign(new Error(`Save rejected by the database: ${postgrestErrorText(parsedConflict)}`), { status: 409, body: parsedConflict, saveRejected: true });
+    }
     // V132 (Section 181): the status rides along so callers can tell "function not
     // found yet" (PostgREST 404/PGRST202 on an unpasted RPC argument) apart from other
-    // failures; the message and every other rule (409 -> null, 413, rooms_pkey) are unchanged.
+    // failures; the message and every other rule (413, rooms_pkey) are unchanged.
     if (response.status === 404) throw Object.assign(new Error("V44 CAFM database objects are missing; run scripts/supabase-v44-blocks.sql once in the Supabase SQL editor."), { status: 404 });
     const body = await response.text();
     // SQLSTATE 40001 from cafm_save_state surfaces as a conflict, whatever HTTP status the gateway picked.
     if (body.includes("State has changed; reload and resolve the conflict.")) return null;
+    // V137.1: some gateways answer 500 for constraint violations; on save RPCs any
+    // PostgREST error body (4xxxx/5xxxx code) that is not the revision conflict is a
+    // DATABASE rejection and throws with the body attached.
+    if (query.startsWith("/rpc/cafm_save_state") && /"code":\s*"[45]\d{4}"/.test(body)) {
+      let parsedBody: unknown = body;
+      try { parsedBody = JSON.parse(body); } catch { /* keep raw text */ }
+      throw Object.assign(new Error(`Save rejected by the database: ${postgrestErrorText(parsedBody)}`), { status: response.status, body: parsedBody, saveRejected: true });
+    }
     // V133 (Section 182): the partial RPC's try-lock raises 55P03 "cafm save lock busy"
     // when another save holds the site lock; mapped to a retryable 503 on the route.
     if (body.includes("cafm save lock busy")) throw Object.assign(new Error(`Supabase CAFM state request failed (503): ${body}`), { status: 503, body });

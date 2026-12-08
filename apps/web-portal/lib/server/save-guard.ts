@@ -85,6 +85,20 @@ export async function acquireSiteSave(site: string, waitMs: number): Promise<(()
   }
 }
 
+// V137.1 (Section 186 hotfix): classify a save-RPC error that the DATABASE rejected
+// (supabaseRequest attached { saveRejected, body } on a non-revision-conflict 409).
+export interface SaveRejection { sqlstate: string; constraint: string; message: string; details: unknown }
+
+export function saveRejectionOf(error: unknown): SaveRejection | null {
+  if (!(error instanceof Error) || !("saveRejected" in error)) return null;
+  const body = (error as { body?: unknown }).body;
+  const r = body && typeof body === "object" ? body as Record<string, unknown> : {};
+  const sqlstate = typeof r.code === "string" && r.code ? r.code : "unknown";
+  const message = typeof r.message === "string" && r.message ? r.message : error.message;
+  const constraint = /constraint "([^"]+)"/.exec(message)?.[1] ?? "unknown";
+  return { sqlstate, constraint, message, details: r.details };
+}
+
 /**
  * Run `run` under the per-site save queue. Returns { busy: true } when the wait
  * bound expired (caller replies 503), else { busy: false, value } with the run's

@@ -196,13 +196,37 @@ export function isRecordArray(value: unknown): value is Record<string, unknown>[
 
 /** Upsert records into a stored record-array by id (existing order kept, new appended). */
 export function upsertRecordsById(current: unknown, incoming: Record<string, unknown>[]): Record<string, unknown>[] {
+  return upsertRecordsByKeys(current, incoming, ["id"]);
+}
+
+// V137.1 (Section 186 hotfix): per-kind identity keys mirroring DB uniqueness.
+// fj_notifications' PK is (site_id, wr_id, recipient) (supabase-v58), NOT id - ids
+// were not unique in live data. Merging by id appended a second row for the same
+// (wrId, recipient) and the delete+insert in the save RPC hit fj_notifications_pkey
+// (23505) -> the wedged save. Every other record-shaped kind keeps ["id"].
+export const COLLECTION_KEYS: Record<string, string[]> = { fjNotifications: ["wrId", "recipient"] };
+
+export function collectionKeys(kind: string): string[] {
+  return COLLECTION_KEYS[kind] ?? ["id"];
+}
+
+function keyOf(item: Record<string, unknown>, keys: string[]): string {
+  return keys.map((k) => String(item[k] ?? "")).join("");
+}
+
+/** Upsert records by a composite identity key. An incoming record whose key already
+ * exists REPLACES the stored one (newest wins by createdAt/timestamp, ties ->
+ * incoming/payload order), so the DB can never see a duplicate PK. */
+export function upsertRecordsByKeys(current: unknown, incoming: Record<string, unknown>[], keys: string[]): Record<string, unknown>[] {
   const out = Array.isArray(current) ? [...current] : [];
-  const byId = new Map(out.filter(isRec).map((item) => [String(item.id), item]));
+  const byKey = new Map(out.filter(isRec).map((item) => [keyOf(item, keys), item]));
   for (const item of incoming) {
-    const id = String(item.id);
-    const existing = byId.get(id);
-    if (existing) out[out.indexOf(existing)] = item;
-    else { out.push(item); byId.set(id, item); }
+    if (!isRec(item)) { out.push(item); continue; }
+    const key = keyOf(item, keys);
+    const existing = byKey.get(key);
+    if (existing) {
+      if (stampOf(item) >= stampOf(existing)) out[out.indexOf(existing)] = item;
+    } else { out.push(item); byKey.set(key, item); }
   }
   return out;
 }
@@ -217,8 +241,10 @@ export function buildPatchDelta(base: unknown, next: unknown, dirtyWrIds: Readon
   for (const [key, value] of Object.entries(full.collections)) {
     if (isRecordArray(value)) {
       const baseItems = Array.isArray(baseState?.[key]) ? (baseState[key] as Record<string, unknown>[]) : [];
-      const baseById = new Map(baseItems.filter(isRec).map((item) => [String(item.id), item]));
-      const changed = value.filter((item) => !same(baseById.get(String(item.id)), item));
+      // V137.1: changed-record detection keyed by the kind's DB identity (fjNotifications: wrId+recipient).
+      const keys = collectionKeys(key);
+      const baseByKey = new Map(baseItems.filter(isRec).map((item) => [keyOf(item, keys), item]));
+      const changed = value.filter((item) => !same(baseByKey.get(keyOf(item, keys)), item));
       if (changed.length) collectionRecords[key] = changed;
     } else collections[key] = value;
   }
@@ -241,7 +267,9 @@ export function applyDeltaPatches(state: Record<string, unknown>, delta: PatchDe
   const patches = [...(delta.wrPatches ?? []), ...records(delta.workRequests).map((wr) => recordToPatch(wr, receivedAtMs))];
   const withPatches = patches.length ? applyWrPatches(state, patches, receivedAtMs) : state;
   const applied = applySyncDelta(withPatches, { workRequests: [], deletedWrIds: delta.deletedWrIds, collections: delta.collections });
-  // Record-shaped collections apply as appends/upserts by id, never wholesale replace.
-  for (const [key, items] of Object.entries(delta.collectionRecords ?? {})) applied[key] = upsertRecordsById(applied[key], items);
+  // Record-shaped collections apply as appends/upserts by the kind's DB identity
+  // key (V137.1: fjNotifications by (wrId, recipient), replacing on key match),
+  // never wholesale replace.
+  for (const [key, items] of Object.entries(delta.collectionRecords ?? {})) applied[key] = upsertRecordsByKeys(applied[key], items, collectionKeys(key));
   return applied;
 }

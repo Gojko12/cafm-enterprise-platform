@@ -3015,3 +3015,45 @@ clears pending; old code silent null), R38 full-GET failure -> loud FAILED line,
 revision stays put, R39 both 409 shapes parse, serverRevision in the log only when
 present. R40 regression: V133 36/36, V134 20/20, V134.1 15/15, V135 R29 21/21,
 V136 R31-R35 16/16, battery A-E green. No SQL changed; mobile untouched.
+
+### V137.1 hotfix note (Section 186): fjNotifications composite-key merge + save-rejection surfacing
+
+Live evidence: the wedge-replay edit was rejected by the DATABASE, not by a
+conflict - 13x 23505 `fj_notifications_pkey` in the Postgres log, transaction rolled
+back each time, revision pinned at 273, client conflict-looping on a mislabeled 409.
+Root cause: `fj_notifications` PK = (site_id, wr_id, recipient) (supabase-v58; ids
+were NOT unique in live data), but the whole merge pipeline keyed fjNotifications by
+`id`: upsertRecordsById / buildPatchDelta baseById, and the web's local cleanup by
+(wrId, recipient) never reached the DB (collectionRecords has no delete semantics).
+DB row id A + push id B for the same (wrId, recipient) -> id-keyed append ->
+delete+insert in the save RPC -> 23505 -> PostgREST 409 -> flattened to null ->
+"State changed during save" -> loop.
+
+Fixes (V137.1):
+1. wr-patches.ts: per-kind identity map `COLLECTION_KEYS` (fjNotifications ->
+   ["wrId","recipient"], all other record kinds keep ["id"]); new
+   `upsertRecordsByKeys` (replace on key match, newest createdAt wins, ties ->
+   payload order) used by BOTH server `applyDeltaPatches` and client
+   `buildPatchDelta` changed-record detection. Same (wrId, recipient) with a
+   different id now REPLACES (one row) instead of appending - no SQL repair needed.
+2. database.ts: a 409 on a save RPC is the revision-conflict null ONLY when the body
+   says so; any other save-RPC error carrying a PostgREST 4xxxx/5xxxx code throws
+   with `{ status, body, saveRejected }` attached (any HTTP status - some gateways
+   answer 500 for constraint violations). Non-save 409s (sync-log upsert etc.) keep
+   the plain null rule. Route: a saveRejected error answers 409 with
+   "Save rejected by the database: <SQLSTATE> <message>" + details, and logs
+   `[cafm-save-rejected] site=... sqlstate=... constraint=...`.
+3. Client (stuck-change.ts + cafm-store.tsx): `databaseRejectionReason` (409 with a
+   DB error and NO revision field, both the PostgREST shape and the route's wrapped
+   `{error: "Save rejected..."}` shape) and `staleSaveEscalation` (mid-save
+   "State changed during save" 409 without revision persisting >= 2 attempts) are
+   PERMANENT: the V54 orange banner shows the server's reason, no conflict loop, no
+   rebase dance. The real conflict path (route 549, body carries revision) is
+   unchanged: V137 convergence + jittered backoff + cap 8.
+
+Rehearsals: R41 exact live repro (legacy row id A + push id fjn-X-R -> 200, one row,
+WR edit lands), R42 same-id no spurious rewrite, R43 recipient sets one row each,
+R44 forced 23505 -> 409 naming SQLSTATE+constraint in body/log, client classifies
+permanent with zero conflict attempts, R45 real 549 conflict unchanged. R46 full
+regression green (V133 36/36, V134 20/20, V134.1 15/15, V135 R29 21/21, V136
+R31-R35 16/16, V137 R36-R39 9/9, battery A-E + clean). No SQL changed; mobile V49.

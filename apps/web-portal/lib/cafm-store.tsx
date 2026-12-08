@@ -26,7 +26,7 @@ import { ConflictBackoff, isConflictError } from "./conflict-backoff";
 import { pushFinish, pushOk, pushStart } from "./push-visibility";
 import { applyConflictRebase } from "./conflict-rebase";
 import { normalizeServerState, pruneLegacyBackups } from "./cafm-store-helpers";
-import { permanentPushFailure } from "./stuck-change";
+import { databaseRejectionReason, permanentPushFailure, staleSaveEscalation } from "./stuck-change";
 import { appendChangeLog, diffChangeLog } from "./change-log";
 import { StuckChangeAlert } from "@/components/common/StuckChangeAlert";
 import { resolveGovernanceActor } from "./governance-actor";
@@ -317,8 +317,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
           const diverged = (hasUnsavedUserEditsRef.current && revision.current !== remote.revision) ||
             (offlineEdits.current && (!knownRevision.current || revision.current !== remote.revision));
           if (diverged && normalizedRemote) {
-            // Auto-heal: keep local edits, merge newer server records, and let the next push publish the result.
-            // V133 (Section 182): no baseline on the rebase path - concurrent changes auto-heal (server-wins Attachments union, dirty-WR kept) instead of throwing.
+            // Auto-heal + V133: no baseline on the rebase path - concurrent changes merge (server-wins Attachments union, dirty-WR kept), never throw.
             const merged = mergeUserEdits(current.current, normalizedRemote, dirtyWrIdsRef.current, dirtyFieldsRef.current);
             current.current = merged;
             if (active) setData(merged);
@@ -411,8 +410,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
           }
           pushOk(watch, result.revision);
           } catch (processingError) {
-            // V133 (Section 182): the save may have landed but its response could not be processed -
-            // outcome UNKNOWN: adopt nothing, re-read on the next sync, NEVER re-push at the old base.
+            // V133: save landed but its response could not be processed - UNKNOWN: adopt nothing, re-read next sync, never re-push at the old base.
             pushFinish(watch);
             connected.current = false;
             syncLog("warn", "push response could not be processed after the server save; re-reading, not re-pushing", { site, actor: pushActor, from: pushFrom, to: result.revision, error: processingError instanceof Error ? processingError.message : String(processingError) });
@@ -453,8 +451,10 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
         conflictBackoff.current.reset();
         if (active) setSyncError(null);
       } catch (error) {
-        // V132 (Section 181): jittered backoff + retry cap + one log line per conflict.
-        if (isConflictError(error)) {
+        if (isConflictError(error)) { // V132: jittered backoff + retry cap + one log line per conflict
+          // V137.1: DB-rejected save (409 + SQLSTATE, no revision) or stale mid-save 409 >=2x = PERMANENT banner, no loop.
+          const rejection = databaseRejectionReason(error) ?? staleSaveEscalation(error, conflictBackoff.current.attempts + 1);
+          if (rejection) { stuckRef.current = true; if (active) { setSyncError(null); setStuckChange(rejection); } return; }
           const delay = conflictBackoff.current.next(revision.current, error); // V137: 409 body revision lands in the log line
           if (delay === null) {
             stuckRef.current = true;

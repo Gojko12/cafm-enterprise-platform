@@ -5,13 +5,12 @@ import path from "node:path";
 import { loadSupabaseRaw, persistenceError, replaceDatabase, resolveBackend, supabaseRequest, type Backend } from "@/lib/server/database";
 
 import { saveSitePartial } from "@/lib/server/partial-save";
-// V133 (Section 182): read-side cache (per-instance, keyed by the revision
-// signature) and the one-line-per-write [cafm-save] / [cafm-save-conflict] loggers.
+// V133 (Section 182): read-side cache (keyed by revision signature) + one-line-per-write [cafm-save]/[cafm-save-conflict] loggers.
 import { fetchRevisionRows, getCachedDatabase, invalidateStateCache, noteSiteSaved, setCachedDatabase, signatureOf, type RevisionRow } from "@/lib/server/state-cache";
 // V134 (Section 183): field-level WR patches; whole-record (mobile) deltas translated to patches.
 import { applyDeltaPatches, type PatchDelta } from "@/lib/wr-patches";
 import { conflictLogLine, requestSource, saveLogLine } from "@/lib/server/save-log";
-import { createPhaseTracker, withSiteSaveQueue } from "@/lib/server/save-guard";
+import { createPhaseTracker, saveRejectionOf, withSiteSaveQueue } from "@/lib/server/save-guard";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 // Bypass Next's optimized barrel cache, which can retain an outdated export table.
@@ -254,8 +253,7 @@ const stateSchema = z.object({
   bimElementLinks: z.record(z.string(), z.object({
     equipmentCode: z.string().min(1), buildingId: z.string().min(1), updatedAt: z.string().min(1), updatedBy: z.string().min(1),
   })).optional(),
-  // V76 (Section 126): equipment side-links for shared assets. Must be
-  // declared here or every save with the new collection fails (V59 lesson).
+  // V76 (Section 126): equipment side-links for shared assets (V59 lesson: declare here or saves fail).
   equipmentAssociations: z.array(z.object({
     id: z.string().min(1), siteId: z.string().min(1), fromCode: z.string().min(1), toCode: z.string().min(1),
     kind: z.enum(["serves", "feeds", "cools", "backsup"]), note: z.string().optional(),
@@ -328,8 +326,7 @@ function reply(request: Request, body: unknown, status = 200) {
   const control = getSyncControlCached(scope(request));
   const payload = body && typeof body === "object" && !Array.isArray(body)
     ? { ...(body as Record<string, unknown>), syncControl: { mode: control.mode, reloadEpoch: control.reloadEpoch, message: control.message },
-      // V129 (Section 178): visible degraded-mode marker - "memory" means the
-      // cafm_sync_log table write path failed and deltas are served in-memory.
+      // V129 (Section 178): degraded-mode marker - "memory" = sync_log write path failed, deltas served in-memory.
       syncLogMode: getSyncLogMode() }
     : body;
   return NextResponse.json(payload, { status, headers: { ...cors(request), "X-CAFM-SyncLog": getSyncLogMode() } });
@@ -357,8 +354,7 @@ function scope(request: Request) {
   return site.success ? site.data : siteSchema.parse("02-ESOC");
 }
 
-// Returns the exact failing field so the client never sees a generic rejection, or null when the state is valid.
-// Orphaned BIM links, location freezes and PM suppressions are repaired by sanitizeStateForSite instead of being rejected.
+// Returns the exact failing field, or null when valid; orphaned links/freezes/suppressions are repaired, not rejected.
 function validateSite(state: z.infer<typeof stateSchema>, site: string): string | null {
   if (state.sites.length !== 1 || state.sites[0] !== site) return "sites";
   const scoped = ["buildings", "floors", "rooms", "desks", "equipment", "schedules", "craftspeople", "siteRoleAssignments", "workRequests", "tradeRoleMappings", "siteRoleMappings"] as const;
@@ -430,11 +426,9 @@ export async function GET(request: Request) {
   if (!authorizeSyncRequest(request)) return reply(request, { error: "The CAFM sync API requires a valid token (CAFM_SYNC_TOKEN)." }, 401);
   try {
     const storage = await resolveBackend();
-    // V127 (Section 176): refresh the sync control so even the fast paths below
-    // carry the current freeze/reload signal.
+    // V127 (Section 176): refresh the sync control so even fast paths carry the freeze/reload signal.
     await refreshSyncControl(storage, site);
-    // V94 fast path: an idle client that offers its current revision gets the tiny
-    // unchanged envelope without reading the multi-megabyte state blocks at all.
+    // V94 fast path: an idle client offering its current revision gets the tiny unchanged envelope.
     let revisionRows: RevisionRow[] | undefined;
     if (storage.kind === "supabase") {
       // V133 (Section 182): one cheap revision query serves the fast path AND the cache signature.
@@ -452,8 +446,7 @@ export async function GET(request: Request) {
     const current = database.sites[site];
     // V104 (Section 154): read-side observe logging; enforcement stays write-only so token-only scripts keep working.
     observeReadActor(request, site, current?.state);
-    // Stage C: an idle client that offers its known revision and is already current gets a
-    // tiny `unchanged` envelope instead of re-downloading the full multi-megabyte state.
+    // Stage C: an already-current client gets the tiny `unchanged` envelope instead of the full state.
     const known = Number(request.headers.get("x-cafm-revision"));
     if (current && known === current.revision) {
       const response = reply(request, { revision: current.revision, state: null, unchanged: true });
@@ -637,6 +630,13 @@ export async function POST(request: Request) {
   } catch (error) {
     // V134 (Section 183): ANY failed save invalidates the cache - the next read must come from the DB.
     invalidateStateCache();
+    // V137.1 (Section 186 hotfix): a save the DATABASE rejected (not a revision conflict) keeps
+    // 409 but names the SQLSTATE + constraint in the response and the log line.
+    const rejection = saveRejectionOf(error);
+    if (rejection) {
+      log.info(`[cafm-save-rejected] site=${site} sqlstate=${rejection.sqlstate} constraint=${rejection.constraint}`, { site }, request);
+      return reply(request, { error: `Save rejected by the database: ${rejection.sqlstate} ${rejection.message}`, details: rejection.details }, 409);
+    }
     // V133 (Section 182) + V136 (Section 185): the failure line gains site+phase+phaseMs+ms; lock-busy -> 503, timeout -> 504.
     const failStatus = error instanceof Error && "status" in error ? (error as { status?: unknown }).status : undefined;
     const failBody = error instanceof Error && "body" in error ? String((error as { body?: unknown }).body ?? "") : "";
