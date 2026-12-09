@@ -1698,3 +1698,19 @@ Web + shared-schema; mobile stays V51 (buildings parsed via the shared schema wi
 
 Rehearsals: R81/R82 31/31 PASS (recording fake doc + fake QR against the real lib: band color + fallback, QR payload == room code, occupant matching/sorting, empty room, filenames, one page per label, scope + ordering), R83 25/25 PASS (16 form validation/prefill + 9 real save+reload round-trips incl. set/clear/restore byte-identical), R84: V133 36/36, V134 20/20, V134.1 15/15, R29 21/21, R77-R79 23/23, battery A-E all PASS + clean, mobile vitest unchanged (pre-existing failures identical with HEAD schema).
 Health + web typecheck + schema build + build-cloud PASS; CRLF intact; mobile diff empty; PLATFORM_VERSION V145.
+
+V146 Section 195 analytics 2 overview pm coordination and data quality tabs with svg chart kit and date range filters.
+Web only; mobile stays V51 (no schema change, zero mobile files); no SQL; never pushed.
+
+- M1: NEW components/modules/analytics/charts.tsx (267 lines): Sparkline, LineChart (multi-series, y grid, title tooltips, area fill, clickable months), DonutChart (center total, legend, clickable segments), HeatmapCalendar (12-month GitHub-style grid, today marker) - all pure SVG, no new deps; KpiCard gained only an optional sparkline prop.
+- M2: NEW lib/analytics/timeseries.ts: monthlyBuckets (UTC months, created/closed/backlog/overdue + drilldowns, backlog identity exact, cancelled excluded), agingBuckets (0-7/8-30/31-90/90+), reopenStats per PM/FJ/LJ.
+- M3: NEW lib/analytics/pm-compliance.ts: pmAdherence per blueprint (on-time/late/open-overdue), suppressionImpact (suppressions + Postpone_Requested/Hold_Postponed), coordinationStats (gate + impact-class distributions, mission conflicts open vs acknowledged via detectMissionConflicts).
+- M4: NEW lib/analytics/data-quality.ts: per-building scorecard - junk rooms (/^9\d{9}$/), unnamed/missing-area/area-conflict rooms, equipment w/o room/category, BIM-missing rooms (catalogue-based), orphan PM schedules, people in nonexistent rooms; documented score weights; every number is a drilldown list.
+- M5: NEW OverviewTab.tsx (default tab): headline KPIs + backlog sparkline, 12-month trend LineChart, status-stage Donut, aging/top buildings/top trades, activity HeatmapCalendar with metric toggle, deterministic narrative (lib/analytics/summary.ts).
+- M6: NEW PmCoordinationTab.tsx: adherence table + KPI cards, gate/impact donuts, mission-conflict counts, postponed list, empty states.
+- M7: NEW DataQualityTab.tsx: building selector, health-score bars, issue groups with severity + what-to-do hints + expandable lists.
+- M8: page.tsx registers the 3 new tabs (Overview default) + global WR-type and created-date range filters; documented scope: range/type apply to Overview/SLA/LJ, Assets/Technicians keep building+trade only, Audits untouched.
+- M9: existing five tabs, exports and V132-V145 semantics unchanged; read-only over the store; line caps hold; no new deps.
+
+Rehearsals: R85-R88 37/37 PASS (fixtures, hand-computed), R88b live 7/7 (02-S_V1: 267 rooms, 60 junk, 62 BIM-missing vs bundled model), R89 15/15 (deterministic SVG snapshots, empty states, click->drilldown under jsdom), R90: V133 36/36, V134 20/20, V134.1 15/15, R29 21/21, R77-R79 23/23, battery 7/7 + clean, mobile vitest unchanged.
+Health + web typecheck + build-cloud PASS; CRLF intact; mobile diff empty; PLATFORM_VERSION V146.

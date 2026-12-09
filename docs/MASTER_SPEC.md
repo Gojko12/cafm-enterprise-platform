@@ -3578,3 +3578,111 @@ environment issues, unrelated to V145).
 Verification: check-code-health PASS, web typecheck PASS, shared-schema build PASS,
 build-cloud PASS, CRLF intact on all touched files, PLATFORM_VERSION V145,
 MOBILE_APP_VERSION still V51, mobile diff empty. No SQL, NEVER pushed.
+
+## Section 195: Analytics 2.0 - Overview / PM & Coordination / Data Quality tabs, SVG chart kit, date-range + type filters (V146, mobile V51 unchanged)
+
+DECISIONS (Gregor, locked): the five existing tabs (SLA/OverDue/OverMargin, LJ & backlog,
+Asset bad actors, Technician productivity, Audits & 5% QA) stay UNTOUCHED. NO new
+dependencies - all charts are hand-rolled pure SVG. NO runtime AI - the executive
+narrative is deterministic text assembled by honest rules, with an honest "nothing
+remarkable" fallback. Browser print stays the sharing path. Data Quality is a
+first-class tab. Overview becomes the DEFAULT tab.
+
+MISSION 1 (chart kit): NEW components/modules/analytics/charts.tsx (267 lines, pure,
+deterministic, no deps, house styling gray-200 grid / text-[11px] labels / tabular
+numbers): Sparkline (inline 12-point trend), LineChart (2-3 series, y grid, <title>
+tooltips, optional area fill, clickable month hit-areas), DonutChart (stroke-dasharray
+segments, center total, legend, clickable segments), HeatmapCalendar (GitHub-style
+~53-week day grid over the last 12 months, month labels, today marker, less/more legend,
+metric-agnostic - the parent toggles the metric). All segment/bar/point callbacks feed
+the EXISTING DrilldownDrawer. KpiCard in analytics-ui.tsx gained ONLY an optional
+`sparkline?: number[]` prop (existing usages unchanged); ColumnChart/HBarRow/
+DrilldownDrawer/downloadCsv untouched (analytics-ui.tsx 314 -> 319 lines, cap holds).
+
+MISSION 2 (timeseries): NEW lib/analytics/timeseries.ts (143 lines, pure): monthlyBuckets
+(last 12 UTC calendar months via core.ts helpers; per month created / closed /
+backlogAtEnd / overdueAtEnd + drilldown WR lists; backlog identity backlog[i] =
+backlog[i-1] + created[i] - closed[i] holds exactly because cancelled WRs
+(core.isCancelled) are excluded from all three quantities), agingBuckets (open WRs,
+edges 0-7 / 8-30 / 31-90 / 90+ days), reopenStats (reopen = completion stamp present but
+current percentage < 78 and not cancelled; count + rate per PM/FJ/LJ + drilldown ids).
+
+MISSION 3 (pm-compliance): NEW lib/analytics/pm-compliance.ts (160 lines, pure):
+pmAdherence (per blueprint: on-time = closed at/before DueDate, late = closed after,
+open-overdue = open with DueDate past; closed-without-due counts on-time; overall %,
+overdue list, drilldowns), suppressionImpact (suppressedPmOccurrences count +
+postponements = pmCoordination records with Postpone_Requested or Hold_Postponed),
+coordinationStats (gate-state distribution over buildCoordinationItems(horizon 180),
+impact-class distribution over V144 records, mission conflicts via
+detectMissionConflicts with acknowledged = missionResolutions[missionRef] present).
+
+MISSION 4 (data-quality): NEW lib/analytics/data-quality.ts (144 lines, pure):
+per-building scorecard. Issue groups with drilldown item lists: junk-coded rooms
+(/^9\d{9}$/), rooms missing Name, rooms missing NetAreaM2, CAD-vs-BIM area conflicts
+(V124 areaConflict), equipment without RoomCode, equipment without Category, rooms
+missing from the building's BIM model (only when a model exists for the building -
+pre-fetched map building -> IFC space codes, V143 /api/bim-models catalogue pattern),
+PM schedules whose blueprint no longer exists, cifmPeople stationed in a nonexistent
+room. Health score = max(0, round(100 - sum(DQ_WEIGHTS[id] * count))) with documented
+weights (junk 2, unnamed 1, area 1, conflict 1, equip-no-room 2, equip-no-cat 1,
+bim-missing 0.5, orphan schedule 2, person-no-room 1). Every number links to a list.
+
+MISSION 5 (Overview tab): NEW components/modules/analytics/OverviewTab.tsx (248 lines,
+DEFAULT tab): headline KPI row (Open WRs with 12-month backlog sparkline, Overdue now,
+SLA breach % of last 30d closures, Closed this month, median completion days PM vs FJ),
+deterministic executive narrative (NEW lib/analytics/summary.ts, 63 lines: MoM backlog
+delta >= 5%, intake-vs-closure, overdue concentration at >= 40% share by building/trade,
+honest fallback), 12-month created/closed/backlog LineChart (clickable months ->
+drilldown), Donut of open WRs by status stage (10/50/55/78/90/100 collapsed), open-by-type
+HBarRows, aging HBarRows, top-5 buildings + top-5 trades by open+overdue, 12-month
+HeatmapCalendar with created/closed/overdue toggle, per-tab CSV export.
+
+MISSION 6 (PM & Coordination tab): NEW components/modules/analytics/PmCoordinationTab.tsx
+(190 lines): adherence table per blueprint (clickable on-time/late/open-overdue cells ->
+drilldown) + KPI cards (overall on-time %, overdue PMs, suppressions, postponements);
+coordination section over V144 data: gate-state Donut (Action/Postpone/Discussion/None/
+Cleared, clickable -> WR drilldown), impact-class Donut (0-4), mission-conflict count
+(open vs acknowledged) with item list, postponed-items list (click -> WR popup);
+empty-state text when no coordination records exist.
+
+MISSION 7 (Data Quality tab): NEW components/modules/analytics/DataQualityTab.tsx
+(177 lines): building selector (default all buildings of the active site), health-score
+HBar per building (click filters), issue groups per building with severity tone chip,
+count, documented "what to do" hint line and an expandable item list (inline expansion -
+DrilldownDrawer is WR-only; non-WR entities are listed inline). BIM coverage fetched
+client-side from the /api/bim-models catalogue + model files (same unpack pattern as
+RoomRegistry). No automatic actions, text hints only.
+
+MISSION 8 (page + filters): app/analytics/page.tsx (150 -> 195 lines): TABS now
+[Overview (default), PM & Coordination, Data Quality, + the five existing unchanged];
+tab grid md:grid-cols-4. Global filters gained a WR-Type select (All/PM/FJ/LJ) and the
+V142 DateRangeFilter on WR CreatedDate. DOCUMENTED SCOPE: type + created-date range
+apply to the WR-list tabs Overview / SLA / Long Jobs (they receive the ranged list);
+Assets and Technicians keep today's semantics (building + trade only, they receive the
+unranged list); Audits is findings-based and untouched.
+
+MISSION 9 (unchanged semantics): existing five tabs' computations and exports unchanged;
+V132-V145 semantics unchanged; analytics is READ-ONLY over the store (no new writes, no
+new state keys, no new dependencies). Line caps hold (route 664/665, cafm-store 684/685,
+portal-sync 594/600, analytics-ui 319 within module cap). New files documented above.
+CRLF everywhere. No SQL. Mobile stays V51, zero mobile files (no schema change at all).
+
+REHEARSALS (esbuild bundle of the real libs + charts, renderToStaticMarkup + jsdom,
+live dev route 3000 + bundled 02-S_V1.ifc.gz):
+R85 5/5 + R86 11/11 + R87 9/9 + R88 12/12 = 37/37 PASS - headline numbers hand-computed,
+12-month backlog identity exact over all buckets, cancelled excluded, aging edges at
+7/30/90, reopen rate per type, narrative MoM delta + concentration + honest fallback,
+sparkline = 12 backlog points, adherence on-time/late/open-overdue classification,
+suppression/postponement counts, gate/impact distributions, conflict acknowledged vs
+open (0 when no missions), DQ exact counts per building + score formula + ordering,
+hints on every group. R88b live 7/7 PASS: 02-S_V1 = 267 rooms, 60 junk rooms
+(/^9\d{9}$/), 62 BIM-missing vs the bundled model - all listed, score formula stable.
+R89 15/15 PASS: LineChart/Donut/Heatmap/Sparkline deterministic SVG snapshots, <title>
+tooltips, empty states, donut segment + line month clicks fire drilldown callbacks
+(jsdom). R90 regression: V133 36/36, V134 20/20, V134.1 15/15, R29 21/21, R77-R79 23/23,
+battery 7/7 PASS (0 retries) + clean, mobile vitest unchanged (33 pre-existing failures
+identical to V145 baseline).
+
+Verification: check-code-health PASS, web typecheck PASS, build-cloud PASS, CRLF intact
+on all touched files, PLATFORM_VERSION V146, MOBILE_APP_VERSION still V51, mobile diff
+empty. No SQL, NEVER pushed.

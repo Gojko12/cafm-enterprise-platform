@@ -7,8 +7,12 @@ import { formatDateDDMMYYYY } from "@cafm/shared-schema";
 import { useCafmStore } from "@/lib/cafm-store";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
 import { useApp } from "@/lib/hooks/useApp";
-import { filterWorkRequests, type AnalyticsFilters } from "@/lib/analytics-engine";
+import { createdMs, endOfDayMs, filterWorkRequests, startOfDayMs, type AnalyticsFilters, type WrTypeFilter } from "@/lib/analytics-engine";
 import { DrilldownDrawer, downloadCsv, type DrilldownRequest } from "@/components/modules/analytics/analytics-ui";
+import { OverviewTab } from "@/components/modules/analytics/OverviewTab";
+import { PmCoordinationTab } from "@/components/modules/analytics/PmCoordinationTab";
+import { DataQualityTab } from "@/components/modules/analytics/DataQualityTab";
+import { DateRangeFilter } from "@/components/common/DateRangeFilter";
 import { SlaTab } from "@/components/modules/analytics/SlaTab";
 import { LongJobsTab } from "@/components/modules/analytics/LongJobsTab";
 import { AssetsTab } from "@/components/modules/analytics/AssetsTab";
@@ -18,7 +22,12 @@ import { PMWorkRequestPopup } from "@/components/modules/PMWorkRequestPopup";
 import { FJWorkRequestPopup } from "@/components/modules/FJWorkRequestPopup";
 import { LJWorkRequestPopup } from "@/components/modules/LJWorkRequestPopup";
 
+// V146 (Section 195): Analytics 2.0 adds Overview (default), PM & Coordination and
+// Data Quality in front of the five existing tabs, which stay untouched.
 const TABS = [
+  { id: "overview", label: "Overview" },
+  { id: "pmcoord", label: "PM & Coordination" },
+  { id: "dq", label: "Data Quality" },
   { id: "sla", label: "SLA, OverDue & OverMargin" },
   { id: "lj", label: "Long Jobs (LJ) & Backlog" },
   { id: "assets", label: "Asset Reliability & Bad Actors" },
@@ -26,14 +35,22 @@ const TABS = [
   { id: "audits", label: "Audits, Findings & 5% QA" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
+type WrTypeAll = WrTypeFilter | "LJ";
 
 export default function AnalyticsPage() {
   const { data } = useCafmStore();
   const { activeSiteId } = useSiteContext();
   const { selectedBuilding } = useApp();
-  const [tab, setTab] = useState<TabId>("sla");
+  const [tab, setTab] = useState<TabId>("overview");
   const [buildingId, setBuildingId] = useState<string>("");
   const [trade, setTrade] = useState<string>("");
+  // V146 (Section 195): global WR-type + created-date range. Scope (documented in
+  // Sec 195): the type filter and the created-date range apply to the WR-list tabs
+  // Overview / SLA / Long Jobs; Assets / Technicians keep today's semantics
+  // (building + trade only) and Audits is findings-based, so both are untouched.
+  const [wrType, setWrType] = useState<WrTypeAll>("ALL");
+  const [createdFrom, setCreatedFrom] = useState("");
+  const [createdTo, setCreatedTo] = useState("");
   const [drill, setDrill] = useState<DrilldownRequest | null>(null);
   const [wrPopup, setWrPopup] = useState<BaseWorkRequest | null>(null);
   const exportRef = useRef<(() => { name: string; csv: string }) | null>(null);
@@ -53,7 +70,17 @@ export default function AnalyticsPage() {
     buildingId: buildingId || undefined,
     trade: trade || undefined,
   }), [buildingId, trade]);
-  const wrs = useMemo(() => filterWorkRequests(data.workRequests, activeSiteId, filters), [data.workRequests, activeSiteId, filters]);
+  const wrsAll = useMemo(() => filterWorkRequests(data.workRequests, activeSiteId, filters), [data.workRequests, activeSiteId, filters]);
+  const wrs = useMemo(() => {
+    let list = wrsAll;
+    if (wrType !== "ALL") list = list.filter((wr) => wr.WR_Type === wrType);
+    if (createdFrom) {
+      const fromMs = startOfDayMs(createdFrom);
+      const toMs = createdTo ? endOfDayMs(createdTo) : endOfDayMs(createdFrom);
+      list = list.filter((wr) => { const ms = createdMs(wr); return ms >= fromMs && ms <= toMs; });
+    }
+    return list;
+  }, [wrsAll, wrType, createdFrom, createdTo]);
   const buildings = useMemo(() => data.buildings.filter((entry) => entry.SiteId === activeSiteId), [data.buildings, activeSiteId]);
   const trades = useMemo(() => [...new Set(data.workRequests
     .filter((wr) => wr.SiteId === activeSiteId)
@@ -104,6 +131,21 @@ export default function AnalyticsPage() {
               {trades.map((entry) => <option key={entry} value={entry}>{entry}</option>)}
             </select>
           </label>
+          <label className="text-xs font-medium text-gray-700 no-print">
+            Type
+            <select value={wrType} onChange={(event) => setWrType(event.target.value as WrTypeAll)}
+              className="ml-1.5 rounded border border-gray-300 bg-white px-2 py-1.5 text-xs">
+              <option value="ALL">All types</option>
+              <option value="PM">PM</option>
+              <option value="FJ">FJ</option>
+              <option value="LJ">LJ</option>
+            </select>
+          </label>
+          <span className="flex items-center gap-1 text-xs font-medium text-gray-700 no-print">
+            Created
+            <DateRangeFilter label="WR created date" from={createdFrom} to={createdTo}
+              onChange={(from, to) => { setCreatedFrom(from); setCreatedTo(to); }} />
+          </span>
           <button onClick={exportCurrentTab} className="no-print inline-flex items-center gap-1.5 rounded border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-800 hover:bg-gray-100">
             <Download size={14} /> Export Current Tab (.CSV)
           </button>
@@ -113,7 +155,7 @@ export default function AnalyticsPage() {
         </div>
 
         {/* Tabs */}
-        <div className="grid grid-cols-2 gap-2 md:grid-cols-5 no-print">
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-4 no-print">
           {TABS.map((entry) => (
             <button key={entry.id} onClick={() => setTab(entry.id)} aria-pressed={tab === entry.id}
               className={`rounded-lg px-3 py-2.5 text-left text-xs font-semibold transition-colors ${tab === entry.id
@@ -124,11 +166,14 @@ export default function AnalyticsPage() {
           ))}
         </div>
 
+        {tab === "overview" && <OverviewTab wrs={wrs} now={now} onDrilldown={setDrill} registerExport={registerExport} />}
+        {tab === "pmcoord" && <PmCoordinationTab data={data} siteId={activeSiteId} wrs={wrs} now={now} onDrilldown={setDrill} onOpenWr={openWr} registerExport={registerExport} />}
+        {tab === "dq" && <DataQualityTab data={data} siteId={activeSiteId} registerExport={registerExport} />}
         {tab === "sla" && <SlaTab wrs={wrs} now={now} onDrilldown={setDrill} registerExport={registerExport} />}
         {tab === "lj" && <LongJobsTab wrs={wrs} now={now} onDrilldown={setDrill} onOpenWr={openWr} registerExport={registerExport} />}
-        {tab === "assets" && <AssetsTab wrs={wrs} findings={findings} equipment={equipment} siteId={activeSiteId}
+        {tab === "assets" && <AssetsTab wrs={wrsAll} findings={findings} equipment={equipment} siteId={activeSiteId}
           filters={filters} now={now} onDrilldown={setDrill} registerExport={registerExport} />}
-        {tab === "tech" && <TechniciansTab wrs={wrs} craftspeople={craftspeople} now={now} onDrilldown={setDrill} registerExport={registerExport} />}
+        {tab === "tech" && <TechniciansTab wrs={wrsAll} craftspeople={craftspeople} now={now} onDrilldown={setDrill} registerExport={registerExport} />}
         {tab === "audits" && <AuditsTab findings={findings} siteId={activeSiteId} filters={filters} now={now} registerExport={registerExport} />}
       </div>
 

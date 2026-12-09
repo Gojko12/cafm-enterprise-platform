@@ -11,6 +11,8 @@ import { X } from "lucide-react";
 import type { BaseWorkRequest } from "@cafm/shared-schema";
 import { formatDateDDMMYYYY } from "@cafm/shared-schema";
 
+import { Sparkline } from "./charts";
+
 // ---------------------------------------------------------------------------
 // KPI cards & sections
 // ---------------------------------------------------------------------------
@@ -27,17 +29,20 @@ const KPI_TONES: Record<KpiTone, string> = {
   cyan: "border-cyan-200 bg-cyan-50 text-cyan-900",
 };
 
-export function KpiCard({ label, value, sub, tone = "slate", onClick }: {
+export function KpiCard({ label, value, sub, tone = "slate", onClick, sparkline }: {
   label: string;
   value: React.ReactNode;
   sub?: React.ReactNode;
   tone?: KpiTone;
   onClick?: () => void;
+  /** V146 (Section 195): optional 12-point trend rendered under the value (Overview tab). */
+  sparkline?: number[];
 }) {
   const content = (
     <>
       <p className="text-[11px] font-semibold uppercase tracking-wide opacity-80">{label}</p>
       <p className="mt-1 text-2xl font-bold leading-tight">{value}</p>
+      {sparkline && <Sparkline points={sparkline} />}
       {sub && <p className="mt-0.5 text-[11px] opacity-80">{sub}</p>}
     </>
   );
