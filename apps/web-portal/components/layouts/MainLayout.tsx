@@ -2,7 +2,7 @@
 
 import React from "react";
 import {
-  Armchair, ArrowLeftRight, BarChart3, Box, Building, Calendar, CalendarClock,
+  Armchair, ArrowLeftRight, BarChart3, Box, Building, Calendar, CalendarCheck, CalendarClock,
   ChevronsLeft, ChevronsRight, ClipboardCheck, Cog, DoorClosed, Gauge, Globe, GraduationCap, Home,
   Hourglass, Map, Radio, Repeat, Satellite, ScrollText, ShieldCheck, Tag, Users, Zap
 } from "lucide-react";
@@ -18,6 +18,7 @@ import { PhoneShare } from "@/components/common/PhoneShare";
 import { GlobalSearch } from "@/components/modules/GlobalSearch";
 import { EduAskFab, EduHintBanner, EduModeToggle } from "@/components/common/Education";
 import { PLATFORM_VERSION } from "@/lib/platform-version";
+import { useCoordinationActionCount } from "@/components/modules/PmAlignmentHub";
 
 const NAV_ITEMS = [
   { section: "Workspace", items: [
@@ -37,6 +38,7 @@ const NAV_ITEMS = [
     { href: "/audit-assurance", label: "Audit & Assurance", icon: ShieldCheck },
     { href: "/scheduler", label: "Scheduler", icon: Calendar },
     { href: "/mission-control", label: "Mission Control", icon: Satellite },
+    { href: "/coordination-hub", label: "Coordination Hub", icon: CalendarCheck },
   ]},
   { section: "Administration", items: [
     { href: "/import-export", label: "Import/Export", icon: ArrowLeftRight },
@@ -68,6 +70,7 @@ export function Sidebar() {
   const pathname = usePathname();
   const [collapsed, setCollapsed] = React.useState(false);
   const { alertsMuted, setAlertsMuted } = useCafmStore();
+  const coordinationActionCount = useCoordinationActionCount(90);
   const { moduleAccessDenied } = useApp();
   // V66 (Section 116): hide the modules this person's exceptions revoke.
   const moduleVisible = (href: string) => {
@@ -161,6 +164,7 @@ export function Sidebar() {
                       >
                         <Icon size={18} />
                         {!collapsed && <span className="font-medium">{label}</span>}
+                        {href === "/coordination-hub" && coordinationActionCount > 0 && <span aria-label="Coordination actions needed" className="ml-auto rounded-full bg-rose-600 px-1.5 py-0.5 text-xs font-bold text-white">{coordinationActionCount}</span>}
                       </Link>
                     );
                   })}

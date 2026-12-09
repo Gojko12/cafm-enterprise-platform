@@ -62,7 +62,7 @@ export function withCoordinationShowcase(data: DemoData): DemoData {
     const target = targetFor(id, schedule.NextDueDate);
     const record: PmCoordinationRecord = {
       id: coordinationRecordId(SITE, id, target.date), siteId: SITE, pmsId: id, targetDate: target.date, wrId: target.wrId,
-      teamStatuses: {}, requirementStatuses: {}, discussionLog: [], decisionOverride: null, updatedAt: SEED_STAMP,
+      teamStatuses: {}, requirementStatuses: {}, discussionLog: [], decisionOverride: null, impactClass: 0, updatedAt: SEED_STAMP,
     };
     const name = nameOf(schedule.EquipmentCodes[0]);
     if (/generator/i.test(name)) {

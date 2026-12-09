@@ -81,6 +81,10 @@ export function buildCoordinationItems(data: DemoData, horizonDays: number, toda
 
 export const needsAction = (item: CoordinationItem) => item.gate.state === "Action" || item.gate.state === "Postpone" || item.gate.state === "Discussion";
 
+// V144 (Section 193): impact class lives on the coordination record (default 0); the item's building for mission conflict checks.
+export const impactClassOf = (item: CoordinationItem) => item.record?.impactClass ?? 0;
+export const buildingIdOf = (item: CoordinationItem) => String(item.schedule.bl_id ?? item.wr?.bl_id ?? "");
+
 export function gateForWorkRequest(data: Pick<DemoData, "schedules" | "stakeholderTeams" | "coordinationRequirements" | "pmCoordination">, wr: Pick<BaseWorkRequest, "WR_ID" | "ScheduleId" | "DueDate" | "SiteId" | "WR_Type">) {
   if (wr.WR_Type !== "PM" || !wr.ScheduleId) return undefined;
   const schedule = data.schedules.find((item) => item.ScheduleId === wr.ScheduleId && item.SiteId === wr.SiteId);
@@ -96,7 +100,7 @@ export function upsertRecord(data: DemoData, item: CoordinationItem, mutate: (re
   const existing = findRecord(data.pmCoordination, item.pmsId, item.targetDate, item.wrId);
   const base: PmCoordinationRecord = existing ?? {
     id: coordinationRecordId(item.schedule.SiteId, item.pmsId, item.targetDate), siteId: item.schedule.SiteId, pmsId: item.pmsId,
-    targetDate: item.targetDate, wrId: item.wrId, teamStatuses: {}, requirementStatuses: {}, discussionLog: [], decisionOverride: null, updatedAt: now,
+    targetDate: item.targetDate, wrId: item.wrId, teamStatuses: {}, requirementStatuses: {}, discussionLog: [], decisionOverride: null, impactClass: 0, updatedAt: now,
   };
   const updated = { ...mutate({ ...base, wrId: base.wrId ?? item.wrId }), updatedAt: now };
   void actor;

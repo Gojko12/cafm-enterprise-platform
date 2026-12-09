@@ -21,6 +21,7 @@ export const PERSON_MODULE_CATALOG: Array<{ key: string; label: string; href: st
   { key: "auditAssurance", label: "Audit & Assurance", href: "/audit-assurance" },
   { key: "scheduler", label: "Scheduler", href: "/scheduler" },
   { key: "missionControl", label: "Mission Control", href: "/mission-control" },
+  { key: "coordinationHub", label: "Coordination Hub", href: "/coordination-hub" },
   { key: "importExport", label: "Import/Export", href: "/import-export" },
   { key: "analytics", label: "Analytics", href: "/analytics" },
 ];

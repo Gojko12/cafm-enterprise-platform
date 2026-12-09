@@ -1665,3 +1665,25 @@ Rehearsals: R74 16/16 PASS (durability, migration, wipe-survival, 403 hint), R75
 11/11 PASS (rendered RoomRegistry in jsdom), regression V133 36/36, V134 20/20, V134.1
 15/15, R29 21/21, battery 7/7 + clean. Health + typecheck + build-cloud PASS; CRLF
 intact; mobile diff empty; PLATFORM_VERSION V143.
+
+V144 Section 193 maintenance coordination hub impact class outage calendar and mission conflict warnings.
+Web + shared-schema; mobile stays V51 (schema flows from shared-schema, no mobile file changed); no SQL; never pushed.
+
+- M1: PmCoordinationRecord + impactClass 0-4 (default 0) + IMPACT_CLASS_LABELS/PILL;
+  workspace selector via upsertRecord+appendLog; hub pill column + impact filter;
+  evaluatePmGate untouched (gate byte-identical at every class). DISCUSSION_OUTCOMES +
+  "Mission_Conflict_Acknowledged".
+- M2: new top-level page /coordination-hub (CoordinationHub 52 lines, LIST imports
+  PmAlignmentHub as-is / CALENDAR toggle); sidebar entry with action-count badge;
+  person-modules key "coordinationHub".
+- M3: OutageCalendar (152 lines) month grid, item chips with impact-colored border +
+  pills, mission bands by criticality, filters (search/building/trade/impact/team/gate).
+- M4: detectMissionConflicts + missionConstraintSeverity in shared-schema
+  mission-control.ts; hub Conflicts filter + count badge + per-row chips; workspace
+  conflicts panel with Acknowledge/resolve writing missionResolutions (keyed by
+  missionRef) + log. Warnings only, never blocking.
+
+Rehearsals R77-R79 23/23 PASS (jsdom, real components), R79b real save+reload round-trip
+PASS, R80: V133 36/36, V134 20/20, V134.1 15/15, R29 21/21, battery 7/7 + clean.
+Health + web typecheck + schema build + build-cloud PASS; CRLF intact; mobile diff
+empty; PLATFORM_VERSION V144.

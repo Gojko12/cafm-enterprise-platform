@@ -22,7 +22,7 @@ export function applyClosureRequirements(data: DemoData, wr: BaseWorkRequest, dr
   const existing = findRecord(data.pmCoordination, wr.ScheduleId, targetDate, wr.WR_ID);
   let record: PmCoordinationRecord = existing ?? {
     id: coordinationRecordId(wr.SiteId, wr.ScheduleId ?? wr.WR_ID, targetDate), siteId: wr.SiteId, pmsId: wr.ScheduleId, targetDate,
-    wrId: wr.WR_ID, teamStatuses: {}, requirementStatuses: {}, discussionLog: [], decisionOverride: null, updatedAt: now,
+    wrId: wr.WR_ID, teamStatuses: {}, requirementStatuses: {}, discussionLog: [], decisionOverride: null, impactClass: 0, updatedAt: now,
   };
   record = { ...record, wrId: record.wrId ?? wr.WR_ID };
 

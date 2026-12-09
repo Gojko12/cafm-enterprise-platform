@@ -1,12 +1,12 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { PM_GATE_LABELS, formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from "@cafm/shared-schema";
+import { IMPACT_CLASS_LABELS, IMPACT_CLASS_PILL, PM_GATE_LABELS, detectMissionConflicts, formatDateDDMMYYYY, formatDateTimeDDMMYYYY, missionConstraintSeverity } from "@cafm/shared-schema";
 import type { PmGateState, SiteCoordinationRequirement, SiteStakeholderTeam } from "@cafm/shared-schema";
 import { DateInputDDMMYYYY } from "@/components/common/DateInputDDMMYYYY";
 import { useActiveUserPermissions, useCafmStore } from "@/lib/cafm-store";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
-import { appendLog, createFreezeFromItem, generateNewsflash, postponeItem, setTeamStatus, upsertRecord } from "@/lib/pm-coordination";
+import { appendLog, buildingIdOf, createFreezeFromItem, generateNewsflash, impactClassOf, postponeItem, setTeamStatus, upsertRecord } from "@/lib/pm-coordination";
 import type { CoordinationItem } from "@/lib/pm-coordination";
 
 const GATE_STYLE: Record<PmGateState, string> = {
@@ -28,7 +28,7 @@ const input = "rounded border px-2 py-1 text-sm";
 export function PmCoordinationWorkspace({ item, onClose }: { item: CoordinationItem; onClose?: () => void }) {
   const { data, setData } = useCafmStore();
   const { permissions } = useActiveUserPermissions();
-  const { activePerson, currentUser } = useSiteContext();
+  const { activePerson, currentUser, activeSiteId } = useSiteContext();
   const actor = currentUser?.DisplayName ?? activePerson ?? "Current user";
   const canEdit = !!(permissions?.canDefinePMSchedule || permissions?.canManageLocationFreezes);
   const canFreeze = !!permissions?.canManageLocationFreezes;
@@ -47,6 +47,11 @@ export function PmCoordinationWorkspace({ item, onClose }: { item: CoordinationI
   const [error, setError] = useState("");
   const log = useMemo(() => [...(item.record?.discussionLog ?? [])].sort((a, b) => b.timestamp.localeCompare(a.timestamp)), [item.record]);
   const postponeTeam = item.gate.postponeTeams[0] ?? itemTeams[0];
+  const [resolutionNotes, setResolutionNotes] = useState<Record<string, string>>({});
+  // V144 (Section 193): impact class (manual, informational) + Mission Control conflicts (warnings + recorded resolutions, never blocking).
+  const impactClass = impactClassOf(item);
+  const missionEvents = (data.missionEvents ?? []).filter((event) => event.siteId === activeSiteId);
+  const conflicts = detectMissionConflicts([{ key: item.key, targetDate: item.targetDate, buildingId: buildingIdOf(item) }], missionEvents).get(item.key) ?? [];
 
   const mutate = (change: (record: NonNullable<typeof item.record>) => NonNullable<typeof item.record>) => setData((current) => upsertRecord(current, item, change, actor));
   const blockedBy = !canEdit ? "You do not have permission to edit coordination." : "";
@@ -59,6 +64,47 @@ export function PmCoordinationWorkspace({ item, onClose }: { item: CoordinationI
       <span className="text-slate-600">{item.equipment} · {item.location}</span>
     </div>
     {item.impact && <p className="rounded bg-amber-50 p-2 text-amber-900">Impact: {item.impact}</p>}
+
+    {/* V144 (Section 193): impact class 0-4, set manually by the coordinator; informs effort, never gates. */}
+    <section className="flex flex-wrap items-center gap-2 rounded border bg-white p-3">
+      <span className="font-semibold">Impact class:</span>
+      <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-semibold ${IMPACT_CLASS_PILL[impactClass]}`}>{impactClass} · {IMPACT_CLASS_LABELS[impactClass]}</span>
+      <select aria-label="Impact class" disabled={!canEdit} className={input} value={impactClass}
+        onChange={(event) => {
+          const value = Number(event.target.value);
+          mutate((record) => appendLog({ ...record, impactClass: value }, actor, `Impact class set to ${value} (${IMPACT_CLASS_LABELS[value]}).`, { outcomeTag: "Note" }));
+        }}>
+        {[0, 1, 2, 3, 4].map((value) => <option key={value} value={value}>{value} · {IMPACT_CLASS_LABELS[value]}</option>)}
+      </select>
+    </section>
+
+    {/* V144 (Section 193): Mission Control conflict warnings + documented resolution (evidence, not enforcement). */}
+    {conflicts.length > 0 && <section className="space-y-2 rounded border bg-white p-3" aria-label="Mission conflicts">
+      <h3 className="font-bold">⚠ Mission Control conflicts</h3>
+      <ul className="space-y-2">
+        {conflicts.map((conflict) => {
+          const severity = missionConstraintSeverity(conflict.constraint);
+          const resolved = item.record?.missionResolutions?.[conflict.missionRef];
+          const tone = severity.level === "error" ? "border-rose-500 bg-rose-50 text-rose-900" : severity.level === "warning" ? "border-amber-400 bg-amber-50 text-amber-900" : "border-sky-400 bg-sky-50 text-sky-900";
+          return <li key={conflict.missionRef} className={`rounded border-l-4 p-2 ${tone}`}>
+            <p className="text-xs font-semibold">{conflict.missionRef} · {conflict.missionName} · {conflict.eventType} · {conflict.criticality} · {conflict.constraint.replace(/_/g, " ")}</p>
+            <p>{severity.message}</p>
+            {resolved
+              ? <p className="mt-1 rounded bg-emerald-50 p-1 text-xs text-emerald-800">Resolved by {resolved.resolvedBy} at {formatDateTimeDDMMYYYY(resolved.resolvedAt)}: {resolved.note}</p>
+              : <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <input aria-label={`Resolution note for ${conflict.missionRef}`} disabled={!canEdit} className={`${input} min-w-48 flex-1`} placeholder="Resolution note (required to acknowledge)…" value={resolutionNotes[conflict.missionRef] ?? ""}
+                    onChange={(event) => setResolutionNotes((current) => ({ ...current, [conflict.missionRef]: event.target.value }))} />
+                  <button type="button" disabled={!canEdit || !(resolutionNotes[conflict.missionRef] ?? "").trim()} className="rounded bg-slate-800 px-3 py-1 text-white disabled:opacity-50"
+                    onClick={() => {
+                      const note = (resolutionNotes[conflict.missionRef] ?? "").trim();
+                      mutate((record) => appendLog({ ...record, missionResolutions: { ...record.missionResolutions, [conflict.missionRef]: { resolvedBy: actor, note, resolvedAt: new Date().toISOString() } } }, actor, `Mission conflict ${conflict.missionRef} (${conflict.constraint}) acknowledged: ${note}`, { outcomeTag: "Mission_Conflict_Acknowledged" }));
+                      setResolutionNotes((current) => ({ ...current, [conflict.missionRef]: "" }));
+                    }}>Acknowledge / resolve</button>
+                </div>}
+          </li>;
+        })}
+      </ul>
+    </section>}
     {item.gate.windows.length > 0 && <p className="rounded bg-emerald-50 p-2 font-semibold text-emerald-900">Agreed time window: {item.gate.windows.map((entry) => `${entry.code} ${entry.window}`).join(" · ")}</p>}
     {blockedBy && <p className="text-xs text-slate-500">{blockedBy}</p>}
     {message && <p role="status" className="rounded bg-emerald-50 p-2 text-emerald-800">{message}</p>}

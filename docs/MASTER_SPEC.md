@@ -3425,3 +3425,79 @@ mobile diff empty (vitest untouched).
 Verification: check-code-health PASS, web typecheck PASS, build-cloud PASS, CRLF intact
 on all touched files, PLATFORM_VERSION V143, MOBILE_APP_VERSION still V51, .data/ stays
 gitignored. No SQL, NEVER pushed.
+
+## Section 193: Maintenance Coordination Hub - impact class 0-4, shared outage calendar, Mission Control conflict warnings (V144, mobile V51 unchanged)
+
+DECISIONS (Gregor, locked): scope = impact class + outage calendar + conflict warnings +
+hub surface; standalone coordination activities without PM/WR are a later round. The hub
+is a NEW TOP-LEVEL SIDEBAR PAGE "Coordination Hub" (/coordination-hub, icon CalendarCheck,
+Operations section, badge = useCoordinationActionCount(90)), registered in
+person-modules as key "coordinationHub". Impact class is MANUAL, default 0, and NEVER
+gates - evaluatePmGate is untouched (verified byte-identical output at classes 0-4).
+
+MISSION 1 (impact class): shared-schema pm-coordination.ts - PmCoordinationRecordSchema
+gained `impactClass: z.number().int().min(0).max(4).default(0)` (old records parse clean
+with 0) plus exported IMPACT_CLASS_LABELS (0 "No significant impact", 1 "Reduced
+redundancy", 2 "No redundancy during maintenance", 3 "Service unavailable", 4 "High
+impact - critical central service") and IMPACT_CLASS_PILL (slate/amber/orange/rose/red).
+PmCoordinationWorkspace has a compact 0-4 selector writing through the existing
+upsertRecord + appendLog path. Hub list and calendar chips show the pill; the hub list
+gains an impact-class filter. DISCUSSION_OUTCOMES gained "Mission_Conflict_Acknowledged"
+(new tag, documented here; no existing tag fit).
+
+MISSION 2 (hub page): app/coordination-hub/page.tsx -> components/modules/coordination/
+CoordinationHub.tsx (52 lines) with a LIST/CALENDAR toggle. LIST imports the existing
+PmAlignmentHub unchanged as the single source of truth (the Work Requests PM tab keeps
+working as today; no forked copy). CALENDAR renders OutageCalendar. Both open the same
+PmCoordinationWorkspace drawer. Site context via useSiteContext like other top-level pages.
+
+MISSION 3 (outage calendar): components/modules/coordination/OutageCalendar.tsx (152
+lines) - month grid (prev/next/Today), Monday-first, date-only comparisons on
+targetDate. Each day cell lists that day's items as compact chips (trade, building,
+impact pill, gate pill; left border colored by impact class; click opens the workspace).
+Mission events render as labeled colored bands across their spanned days (band color by
+criticality: Critical red, High orange, Standard blue). Filters: text search
+(equipment/PMS/WR), building, trade, impact class, team relevance, gate status - each
+alone and combined.
+
+MISSION 4 (conflict detection + documented resolution): NEW pure
+detectMissionConflicts(items, missionEvents) in shared-schema mission-control.ts - a
+conflict = item targetDate inside the event's calendar-day window AND item building in
+event.buildingIds; returns per item [{ missionRef, missionName, eventType, criticality,
+constraint }]. missionConstraintSeverity: TOTAL_LOCKDOWN = error/red "no maintenance
+during this ops window", COORDINATE_FIRST = warning/amber "mission lead must be consulted
+first", PLANNED_ONLY = info/blue "only planned work allowed". Hub list: "Conflicts"
+filter + red count badge in the header + per-row conflict chips (green ✓ when resolved).
+PmCoordinationWorkspace: conflicts panel per item with an Acknowledge/resolve action
+writing the NEW optional record field `missionResolutions` (record keyed by missionRef:
+{ resolvedBy, note, resolvedAt }) via upsertRecord + appendLog(outcomeTag
+"Mission_Conflict_Acknowledged"); resolved items show the resolution note instead of the
+raw warning; history stays in the discussion log. NO automatic blocking anywhere -
+warnings + recorded resolutions only. CoordinationItem helpers impactClassOf/buildingIdOf
+in lib/pm-coordination.ts.
+
+MISSION 5 (unchanged semantics): evaluatePmGate, gate transitions, team/requirement
+statuses, discussion outcomes, decisionOverride, postpone->freeze, newsflash, V132-V140
+sync/survey/allocation rules all unchanged. pmCoordination stays lazy; new fields are
+optional/default so existing records never break. MOBILE FINDING: mobile validates
+pmCoordination STRICTLY but via the SHARED schema (apps/mobile-app/src/App.tsx:63 and
+lib/portal-sync.ts:43 both use PmCoordinationRecordSchema from @cafm/shared-schema), so
+extending the shared schema covers mobile - no mobile source change, no V51 rebuild
+needed; mobile only reads coordination records into siteContext, it never writes them,
+so the pre-rebuild bundle cannot drop the new fields. Line caps hold (route 664/665,
+cafm-store 684/685, portal-sync 594/600; MainLayout 297->301 within its +60 legacy
+allowance). CRLF everywhere. No SQL.
+
+REHEARSALS (embedded PG 55994 + storage gateway 4100 + real dev route 3000 + jsdom):
+R77-R79 23/23 PASS - old record defaults to 0, gate byte-identical at all classes,
+selector persists impactClass 4 + log entry, hub impact filter, calendar grid/chips/
+mission band spanning 3 days/month nav/all filters/chip-click drawer, all three
+constraint severities, no false positives (wrong building / outside window), conflict
+badge + filter, acknowledge writes missionResolutions + Mission_Conflict_Acknowledged
+log, JSON round-trip safe. R79b: resolution + impactClass survive a REAL save + reload
+cycle through /api/cafm-state (POST delta -> GET). R80 regression: V133 36/36, V134
+20/20, V134.1 15/15, R29 21/21, cafm-battery 7/7 PASS + clean; mobile diff empty.
+
+Verification: check-code-health PASS, web typecheck PASS, shared-schema build PASS,
+build-cloud PASS, CRLF intact on all touched files, PLATFORM_VERSION V144,
+MOBILE_APP_VERSION still V51. No SQL, NEVER pushed.

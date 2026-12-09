@@ -1,11 +1,11 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { PM_GATE_LABELS, formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from "@cafm/shared-schema";
+import { IMPACT_CLASS_LABELS, IMPACT_CLASS_PILL, PM_GATE_LABELS, detectMissionConflicts, formatDateDDMMYYYY, formatDateTimeDDMMYYYY, missionConstraintSeverity } from "@cafm/shared-schema";
 import type { PmGateState } from "@cafm/shared-schema";
 import { useCafmStore } from "@/lib/cafm-store";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
-import { buildCoordinationItems, needsAction } from "@/lib/pm-coordination";
+import { buildingIdOf, buildCoordinationItems, impactClassOf, needsAction } from "@/lib/pm-coordination";
 import type { CoordinationItem } from "@/lib/pm-coordination";
 import { GatePill, PmCoordinationWorkspace, TeamBadge } from "@/components/modules/PmCoordinationWorkspace";
 import { StakeholderCatalogButton } from "@/components/modules/StakeholderCatalog";
@@ -35,12 +35,17 @@ export function PmAlignmentHub({ onOpenWR, initialTeam = "", initialRequirement 
   const [requirement, setRequirement] = useState(initialRequirement);
   const [gate, setGate] = useState<GateFilter>("all");
   const [building, setBuilding] = useState("");
+  const [impact, setImpact] = useState("all");
+  const [conflictFilter, setConflictFilter] = useState("all");
   const [selectedKey, setSelectedKey] = useState("");
   const teams = (data.stakeholderTeams ?? []).filter((item) => item.siteId === activeSiteId);
   const requirements = (data.coordinationRequirements ?? []).filter((item) => item.siteId === activeSiteId);
   const items = useMemo(() => buildCoordinationItems(data, horizon), [data, horizon]);
+  // V144 (Section 193): mission conflict map keyed by item key (warnings only, never blocking).
+  const conflictsByKey = useMemo(() => detectMissionConflicts(items.map((item) => ({ key: item.key, targetDate: item.targetDate, buildingId: buildingIdOf(item) })), (data.missionEvents ?? []).filter((event) => event.siteId === activeSiteId)), [items, data.missionEvents, activeSiteId]);
   const rows = items.filter((item) => (!team || item.teamIds.includes(team)) && (!requirement || item.requirementIds.includes(requirement)) &&
     (!building || item.schedule.bl_id === building || item.wr?.bl_id === building || item.location.startsWith(building)) &&
+    (impact === "all" || impactClassOf(item) === Number(impact)) && (conflictFilter !== "conflicts" || conflictsByKey.has(item.key)) &&
     GATE_FILTERS.find((entry) => entry.value === gate)!.states.includes(item.gate.state));
   const kpi = {
     total: items.length,
@@ -74,6 +79,10 @@ export function PmAlignmentHub({ onOpenWR, initialTeam = "", initialRequirement 
     { id: "location", label: "Building / Room", defaultWidth: 160, value: (item) => item.location },
     { id: "planned", label: "Planned Schedule", defaultWidth: 160, value: (item) => plannedSchedule(item) || "—" },
     { id: "impact", label: "Impact", defaultWidth: 180, value: (item) => item.impact || "—" },
+    { id: "impactClass", label: "Impact class", defaultWidth: 150, sortValue: (item) => impactClassOf(item), value: (item) => String(impactClassOf(item)),
+      render: (item) => { const value = impactClassOf(item); return <span title={IMPACT_CLASS_LABELS[value]} className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-semibold ${IMPACT_CLASS_PILL[value]}`}>{value}</span>; } },
+    { id: "conflicts", label: "Mission conflicts", defaultWidth: 150, value: (item) => (conflictsByKey.get(item.key) ?? []).map((c) => c.missionRef).join(", "),
+      render: (item) => { const list = conflictsByKey.get(item.key) ?? []; return list.length ? <span className="flex flex-wrap gap-1">{list.map((conflict) => { const severity = missionConstraintSeverity(conflict.constraint); const resolved = item.record?.missionResolutions?.[conflict.missionRef]; return <span key={conflict.missionRef} title={`${conflict.missionName} · ${conflict.constraint.replace(/_/g, " ")}: ${severity.message}${resolved ? ` Resolved: ${resolved.note}` : ""}`} className={`rounded-full border px-2 py-0.5 text-xs font-semibold ${resolved ? "border-emerald-400 bg-emerald-50 text-emerald-800" : severity.level === "error" ? "border-rose-500 bg-rose-100 text-rose-900" : severity.level === "warning" ? "border-amber-400 bg-amber-100 text-amber-900" : "border-sky-400 bg-sky-100 text-sky-900"}`}>{resolved ? "✓" : "⚠"} {conflict.missionRef}</span>; })}</span> : <span className="text-slate-400">—</span>; } },
     { id: "teams", label: "Required Clearances / Teams", defaultWidth: 200, value: clearanceLabel,
       render: (item) => <span className="flex flex-wrap gap-1">{item.teamIds.map((id) => {
         const entry = teams.find((candidate) => candidate.id === id);
@@ -96,6 +105,7 @@ export function PmAlignmentHub({ onOpenWR, initialTeam = "", initialRequirement 
   return <section className="space-y-3" aria-label="Team Alignment and Newsflash Hub">
     <div className="flex flex-wrap items-center gap-2">
       <h2 className="text-lg font-bold">Team Alignment &amp; Newsflash Hub</h2>
+      {conflictsByKey.size > 0 && <span className="rounded-full bg-rose-100 px-2 py-0.5 text-xs font-bold text-rose-800" aria-label="Mission conflict count">⚠ {conflictsByKey.size} mission conflict{conflictsByKey.size === 1 ? "" : "s"}</span>}
       <span className="ml-auto flex flex-wrap items-center gap-2">
         <label className="text-sm">Horizon <select aria-label="Forecast horizon" className={select} value={horizon} onChange={(event) => setHorizon(Number(event.target.value))}>{[14, 30, 60, 90].map((days) => <option key={days} value={days}>{days} days</option>)}</select></label>
         <StakeholderCatalogButton />
@@ -113,6 +123,8 @@ export function PmAlignmentHub({ onOpenWR, initialTeam = "", initialRequirement 
       <select aria-label="Filter by requirement" className={select} value={requirement} onChange={(event) => setRequirement(event.target.value)}><option value="">All notices</option>{requirements.map((item) => <option key={item.id} value={item.id}>{item.code}</option>)}</select>
       <select aria-label="Filter by gate status" className={select} value={gate} onChange={(event) => setGate(event.target.value as GateFilter)}>{GATE_FILTERS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select>
       <select aria-label="Filter by building" className={select} value={building} onChange={(event) => setBuilding(event.target.value)}><option value="">All buildings</option>{buildings.map((item) => <option key={item}>{item}</option>)}</select>
+      <select aria-label="Filter by impact class" className={select} value={impact} onChange={(event) => setImpact(event.target.value)}><option value="all">All impact classes</option>{[0, 1, 2, 3, 4].map((value) => <option key={value} value={value}>{value} · {IMPACT_CLASS_LABELS[value]}</option>)}</select>
+      <select aria-label="Filter by mission conflicts" className={select} value={conflictFilter} onChange={(event) => setConflictFilter(event.target.value)}><option value="all">All items</option><option value="conflicts">⚠ Mission conflicts only</option></select>
     </div>
     <SmartDataGrid
       tableId="team-alignment-hub"

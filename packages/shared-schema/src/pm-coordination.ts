@@ -34,7 +34,7 @@ export type SiteCoordinationRequirement = z.infer<typeof SiteCoordinationRequire
 
 export const TEAM_ALIGNMENT_STATUSES = ["Pending", "In_Discussion", "Approved", "Conditional", "Postpone_Requested"] as const;
 export const REQUIREMENT_STATUSES = ["Not_Started", "Drafted", "Published_Done"] as const;
-export const DISCUSSION_OUTCOMES = ["Note", "Approved", "Conditional", "Postpone_Requested", "Freeze_Created", "Rescheduled", "Notice_Sent"] as const;
+export const DISCUSSION_OUTCOMES = ["Note", "Approved", "Conditional", "Postpone_Requested", "Freeze_Created", "Rescheduled", "Notice_Sent", "Mission_Conflict_Acknowledged"] as const;
 
 export const PmCoordinationRecordSchema = z.object({
   id: z.string().min(1),
@@ -67,9 +67,30 @@ export const PmCoordinationRecordSchema = z.object({
     message: z.string(),
   })),
   decisionOverride: z.enum(["Hold_Postponed", "Force_Cleared"]).nullable().optional(),
+  // V144 (Section 193): ESOC impact class 0-4, set manually by the coordinator. Informational only - never gates.
+  impactClass: z.number().int().min(0).max(4).default(0),
+  // V144 (Section 193): documented resolutions of Mission Control conflict warnings, keyed by missionRef.
+  missionResolutions: z.record(z.string(), z.object({ resolvedBy: z.string().min(1), note: z.string().min(1), resolvedAt: z.string() })).optional(),
   updatedAt: z.string(),
 });
 export type PmCoordinationRecord = z.infer<typeof PmCoordinationRecordSchema>;
+
+// V144 (Section 193): impact class labels (ESOC concept wording) and the shared pill
+// palette (slate / amber / orange / rose / red), used by the hub list, calendar and workspace.
+export const IMPACT_CLASS_LABELS: Record<number, string> = {
+  0: "No significant impact",
+  1: "Reduced redundancy",
+  2: "No redundancy during maintenance",
+  3: "Service unavailable",
+  4: "High impact - critical central service",
+};
+export const IMPACT_CLASS_PILL: Record<number, string> = {
+  0: "border-slate-300 bg-slate-100 text-slate-700",
+  1: "border-amber-400 bg-amber-100 text-amber-900",
+  2: "border-orange-500 bg-orange-100 text-orange-900",
+  3: "border-rose-500 bg-rose-100 text-rose-900",
+  4: "border-red-700 bg-red-600 text-white",
+};
 
 export const coordinationKey = (pmsId: string | undefined, targetDate: string) => `${pmsId ?? "WR"}@${targetDate.slice(0, 10)}`;
 export const coordinationRecordId = (siteId: string, pmsId: string | undefined, targetDate: string) => `COORD-${siteId}-${coordinationKey(pmsId, targetDate)}`;
