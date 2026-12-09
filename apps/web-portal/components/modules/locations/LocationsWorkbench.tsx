@@ -34,10 +34,22 @@ const activeCell = (value: boolean | undefined) =>
     {value === false ? "Inactive" : "Active"}
   </span>;
 
+// V145 (Section 194): the door-label band color as a small swatch; buildings
+// without a stored color show the ESA blue fallback #0066CC.
+const labelColorCell = (item: Building) => (
+  <span className="inline-flex items-center gap-1.5">
+    <span className="inline-block h-3.5 w-3.5 rounded-sm border border-slate-300"
+      style={{ backgroundColor: item.labelColor ?? "#0066CC" }}
+      title={item.labelColor ?? "#0066CC (default ESA blue)"} />
+    <span className="text-[11px] text-slate-500">{item.labelColor ?? "default"}</span>
+  </span>
+);
+
 const buildingColumns: TableColumn<Building>[] = [
   { id: "code", label: "Code", value: (item) => item.bl_id },
   { id: "name", label: "Name", value: (item) => item.Name },
   { id: "address", label: "Address", value: (item) => item.Address },
+  { id: "labelColor", label: "Label color", value: (item) => item.labelColor, render: labelColorCell },
   { id: "active", label: "Status", value: (item) => (item.IsActive === false ? "Inactive" : "Active"), render: (item) => activeCell(item.IsActive) },
 ];
 const floorColumns: TableColumn<Floor>[] = [
@@ -137,17 +149,24 @@ export function LocationsWorkbench() {
           longitude: Number(values.longitude.trim()),
           ...(values.elevation.trim() !== "" ? { elevationMeters: Number(values.elevation.trim()) } : {}),
         } : undefined;
+        // V145 (Section 194): door-label band color; a valid #RRGGBB is stored,
+        // anything else (empty/cleared) removes the field so the ESA blue
+        // fallback #0066CC applies on the printed labels.
+        const labelColor = /^#[0-9A-Fa-f]{6}$/.test(values.labelColor.trim()) ? values.labelColor.trim() : undefined;
         if (target.mode === "create") {
           const building: Building = {
             bl_id: values.blId.trim(), SiteId: activeSiteId, Name: values.name.trim(), Address: values.address.trim(),
-            ...(gps ? { GPSCoordinates: gps } : {}), IsActive: values.isActive, CreatedAt: now, UpdatedAt: now,
+            ...(gps ? { GPSCoordinates: gps } : {}), ...(labelColor ? { labelColor } : {}),
+            IsActive: values.isActive, CreatedAt: now, UpdatedAt: now,
           };
           next = { ...next, buildings: [...next.buildings, building] };
         } else {
           next = { ...next, buildings: next.buildings.map((building) =>
             building.SiteId === activeSiteId && target.building && building.bl_id === target.building.bl_id
               ? { ...building, bl_id: values.blId.trim(), Name: values.name.trim(), Address: values.address.trim(),
-                  ...(gps ? { GPSCoordinates: gps } : { GPSCoordinates: undefined }), IsActive: values.isActive, UpdatedAt: now }
+                  ...(gps ? { GPSCoordinates: gps } : { GPSCoordinates: undefined }),
+                  ...(labelColor ? { labelColor } : { labelColor: undefined }),
+                  IsActive: values.isActive, UpdatedAt: now }
               : building) };
         }
       } else if (target.kind === "floor") {

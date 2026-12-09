@@ -52,6 +52,8 @@ export function formValuesFor(target: LocationEditorTarget): LocationFormValues 
     latitude: building.GPSCoordinates ? String(building.GPSCoordinates.latitude) : "",
     longitude: building.GPSCoordinates ? String(building.GPSCoordinates.longitude) : "",
     elevation: building.GPSCoordinates?.elevationMeters !== undefined ? String(building.GPSCoordinates.elevationMeters) : "",
+    // V145 (Section 194): prefill the door-label band color; empty = default ESA blue.
+    labelColor: building.labelColor ?? "",
     isActive: building.IsActive !== false,
   };
   if (target.kind === "floor" && floor) return {
@@ -111,6 +113,9 @@ export function LocationEditor({
     : (target.kind === "building" ? "Edit Building" : target.kind === "floor" ? "Edit Floor" : "Edit Room");
 
   const rename = formRenameRequest(target, values);
+  // V145 (Section 194): the native color input always needs a valid hex value; an
+  // empty/invalid text field falls back to the default ESA blue for the preview.
+  const labelColorPreview = /^#[0-9A-Fa-f]{6}$/.test(values.labelColor.trim()) ? values.labelColor.trim() : "#0066CC";
   const renameNote = "This is the location's identity. Renaming it updates every record that references it in one atomic save.";
   const parentLockNote = "Locked: moving to another parent is not a rename (references would be ambiguous); create the location under the new parent instead.";
   const impactLines = rename ? impactFor?.(values, target) ?? null : null;
@@ -160,6 +165,21 @@ export function LocationEditor({
             <label className={label}>Elevation (m)</label>
             <input className={input} value={values.elevation}
               onChange={(event) => set("elevation", event.target.value)} />
+          </div>
+          <div className="sm:col-span-2">
+            <label className={label}>Door label color</label>
+            <div className="flex flex-wrap items-center gap-2">
+              <input type="color" value={labelColorPreview} aria-label="Door label color picker"
+                className="h-8 w-10 cursor-pointer rounded border p-0.5"
+                onChange={(event) => set("labelColor", event.target.value)} />
+              <input className={errors.labelColor ? inputError : input} value={values.labelColor}
+                placeholder="#0066CC (default ESA blue)" aria-invalid={!!errors.labelColor}
+                onChange={(event) => set("labelColor", event.target.value)} />
+              <button type="button" onClick={() => set("labelColor", "")}
+                className="rounded border px-2 py-1 text-xs hover:bg-slate-100">Clear (default)</button>
+            </div>
+            {errors.labelColor && <p className={fieldError}>{errors.labelColor}</p>}
+            <p className="mt-1 text-[11px] text-slate-400">Header band color of the printed door labels (Room Registry → Door label). Empty uses the ESA blue #0066CC.</p>
           </div>
         </>}
 

@@ -1687,3 +1687,14 @@ Rehearsals R77-R79 23/23 PASS (jsdom, real components), R79b real save+reload ro
 PASS, R80: V133 36/36, V134 20/20, V134.1 15/15, R29 21/21, battery 7/7 + clean.
 Health + web typecheck + schema build + build-cloud PASS; CRLF intact; mobile diff
 empty; PLATFORM_VERSION V144.
+
+V145 Section 194 door label tool building label colors and qr pdf export.
+Web + shared-schema; mobile stays V51 (buildings parsed via the shared schema with strip-not-reject semantics - verified against dist, no mobile file changed); no SQL; never pushed.
+
+- M1: BuildingSchema + optional labelColor (#RRGGBB regex); Locations admin color picker + hex field + clear (junk rejected, padding trimmed), persisted through the existing building upsert with UpdatedAt; swatch column in the buildings table; fallback #0066CC (ESA blue) when unset so legacy buildings stay printable.
+- M2: NEW lib/door-labels.ts (258 lines, pure, doc factory + QR injectable): A4 portrait, one label per page - 28mm header band in the building color + white "esa" wordmark placeholder, 60pt room code, gray location line, occupants (all three stationed fields matched, sorted by displayName, bold name + gray dept/code), 26mm QR of the room code bottom-right, footer with PLATFORM_VERSION + DD-MM-YYYY; filenames DoorLabel-<room>.pdf / DoorLabels-<b>-<floor>.pdf / DoorLabels-<b>.pdf; empty rooms print without placeholder text.
+- M3: RoomRegistry per-row "Door label" button + header bulk control (building + This building/This floor scope) -> single/bulk PDF, client-side only, rooms ordered basement-first then RoomCode.
+- M4: semantics unchanged; line caps hold (route 664/665, cafm-store 684/685, portal-sync 594/600); no new dependencies (jspdf + qrcode.react already present).
+
+Rehearsals: R81/R82 31/31 PASS (recording fake doc + fake QR against the real lib: band color + fallback, QR payload == room code, occupant matching/sorting, empty room, filenames, one page per label, scope + ordering), R83 25/25 PASS (16 form validation/prefill + 9 real save+reload round-trips incl. set/clear/restore byte-identical), R84: V133 36/36, V134 20/20, V134.1 15/15, R29 21/21, R77-R79 23/23, battery A-E all PASS + clean, mobile vitest unchanged (pre-existing failures identical with HEAD schema).
+Health + web typecheck + schema build + build-cloud PASS; CRLF intact; mobile diff empty; PLATFORM_VERSION V145.

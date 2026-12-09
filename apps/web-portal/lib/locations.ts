@@ -141,6 +141,8 @@ export interface LocationFormValues {
   latitude: string;
   longitude: string;
   elevation: string;
+  // V145 (Section 194): door-label header band color, hex or empty = default ESA blue.
+  labelColor: string;
   // floor + room
   levelName: string;
   floorNumber: string;
@@ -164,7 +166,7 @@ export interface LocationFormValues {
 
 export function emptyLocationForm(): LocationFormValues {
   return {
-    blId: "", name: "", address: "", latitude: "", longitude: "", elevation: "",
+    blId: "", name: "", address: "", latitude: "", longitude: "", elevation: "", labelColor: "",
     levelName: "", floorNumber: "", grossArea: "", floorPlanUrl: "", floorPlanFormat: "",
     roomCode: "", roomCategory: "", unit: "", spaceType: "", usage: "", department: "", costCenter: "", netArea: "", areaSource: "",
     isActive: true, deskReservable: false,
@@ -213,6 +215,10 @@ export function validateLocationForm(
     if (Number.isFinite(longitude) && (Math.abs(longitude) > 180)) errors.longitude = "Longitude must be between -180 and 180.";
     if (trimmed("latitude") === "" && trimmed("longitude") === "" && hasGps && !errors.latitude)
       errors.latitude = "Elevation alone is not a position; enter latitude and longitude too.";
+    // V145 (Section 194): door-label band color is optional, but when entered it
+    // must be a #RRGGBB hex value; empty means the default ESA blue #0066CC.
+    if (trimmed("labelColor") !== "" && !/^#[0-9A-Fa-f]{6}$/.test(trimmed("labelColor")))
+      errors.labelColor = "Label color must be a hex color like #0066CC (or empty for the default ESA blue).";
   } else if (kind === "floor") {
     if (!trimmed("blId")) errors.blId = "Building is required.";
     if (!trimmed("levelName")) errors.levelName = "Level name is required.";

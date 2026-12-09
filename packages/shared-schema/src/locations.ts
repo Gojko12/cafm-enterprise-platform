@@ -74,6 +74,10 @@ export const BuildingSchema = z.object({
   Name: z.string().min(1),
   Address: z.string().min(1),
   GPSCoordinates: GPSCoordinatesSchema.optional(),
+  // V145 (Section 194): door-label header band color per building. Optional, so
+  // every legacy record without it still parses; unset renders as the ESA blue
+  // fallback #0066CC (see apps/web-portal/lib/door-labels.ts).
+  labelColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
   IsActive: z.boolean().default(true),
   CreatedAt: z.string().min(1).optional(),
   UpdatedAt: z.string().min(1).optional(),

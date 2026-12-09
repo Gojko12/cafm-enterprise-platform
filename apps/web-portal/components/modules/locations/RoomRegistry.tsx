@@ -8,7 +8,7 @@
 // sync pushes only the changed collections. BIM-sourced equipment
 // (bimGlobalId / BIM_GlobalId) is never deleted, only moved or left.
 import React, { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, DoorClosed, Map as MapIcon, Wrench, X } from "lucide-react";
+import { AlertTriangle, DoorClosed, Map as MapIcon, QrCode, Wrench, X } from "lucide-react";
 import { formatDateDDMMYYYY } from "@cafm/shared-schema";
 import type { BaseWorkRequest, Equipment, PM_Schedule, Room } from "@cafm/shared-schema";
 import { useApp } from "@/lib/hooks/useApp";
@@ -16,6 +16,7 @@ import { useActiveUserPermissions, useCafmStore } from "@/lib/cafm-store";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
 import type { DemoData, ExtractedDesk } from "@/lib/cafm-data";
 import { applyEquipmentMoveWithWorkRequests, findOpenReferencingWorkRequests } from "@/lib/equipment-move";
+import { downloadBulkDoorLabels, downloadSingleDoorLabel, roomsForLabelScope, type DoorLabelContext } from "@/lib/door-labels";
 import { applyAreaDecision, areaConflict, type AreaDecision } from "@/lib/floor-import/areas";
 import { fetchBimModels } from "@/components/common/LocateInBim";
 
@@ -111,6 +112,22 @@ export function RoomRegistry() {
   const siteRooms = useMemo(() => data.rooms.filter((room) => room.SiteId === activeSiteId), [data.rooms, activeSiteId]);
   const roomByKey = useMemo(() => new Map(siteRooms.map((room) => [roomKeyOf(room), room])), [siteRooms]);
   const buildings = useMemo(() => Array.from(new Set(siteRooms.map((room) => room.bl_id))).sort(), [siteRooms]);
+  // V145 (Section 194): door label export - client-side PDF from the state
+  // already in the store, no server round-trip. Bulk scope: one floor or one building.
+  const [bulkBuilding, setBulkBuilding] = useState("");
+  const [bulkScope, setBulkScope] = useState<"building" | "floor">("building");
+  const [bulkFloor, setBulkFloor] = useState("");
+  const labelCtx = useMemo<DoorLabelContext>(
+    () => ({ siteId: activeSiteId, buildings: data.buildings, people: data.cifmPeople }),
+    [activeSiteId, data.buildings, data.cifmPeople]);
+  const bulkBuildingId = bulkBuilding || buildings[0] || "";
+  const bulkLevelName = bulkScope === "floor" ? bulkFloor || undefined : undefined;
+  const downloadLabels = () => {
+    if (!bulkBuildingId) return;
+    void downloadBulkDoorLabels(
+      roomsForLabelScope(data.rooms, activeSiteId, bulkBuildingId, bulkLevelName, data.floors),
+      labelCtx, { buildingId: bulkBuildingId, levelName: bulkLevelName });
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -266,6 +283,30 @@ export function RoomRegistry() {
         </div>
         <div className="flex items-center gap-2">
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search room, name, building, floor" className="w-64 rounded border px-2 py-1 text-xs" aria-label="Search rooms" />
+          {buildings.length > 0 && <>
+            <select value={bulkBuildingId} onChange={(event) => { setBulkBuilding(event.target.value); setBulkFloor(""); }}
+              className="rounded border px-2 py-1 text-xs" aria-label="Door labels building">
+              {buildings.map((bl) => <option key={bl} value={bl}>{bl}</option>)}
+            </select>
+            <select value={bulkScope} onChange={(event) => setBulkScope(event.target.value as "building" | "floor")}
+              className="rounded border px-2 py-1 text-xs" aria-label="Door labels scope">
+              <option value="building">This building</option>
+              <option value="floor">This floor</option>
+            </select>
+            {bulkScope === "floor" && (
+              <select value={bulkFloor} onChange={(event) => setBulkFloor(event.target.value)}
+                className="rounded border px-2 py-1 text-xs" aria-label="Door labels floor">
+                <option value="">Select floor…</option>
+                {data.floors.filter((floor) => floor.SiteId === activeSiteId && floor.bl_id === bulkBuildingId)
+                  .map((floor) => <option key={floor.LevelName} value={floor.LevelName}>{floor.LevelName}</option>)}
+              </select>
+            )}
+            <button type="button" onClick={downloadLabels} disabled={bulkScope === "floor" && !bulkFloor}
+              title="One A4 PDF, one door label per page, rooms ordered basement-first then by room code"
+              className="flex items-center gap-1 rounded bg-slate-800 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-700 disabled:opacity-40">
+              <QrCode className="h-3.5 w-3.5" /> Door labels PDF
+            </button>
+          </>}
           {buildings.some((bl) => bimCovered[bl] === true) && (
             <button type="button" onClick={scanModelRooms} disabled={scanning}
               title="Unpacks the models of this site (bundled + uploaded) and marks each room as being in the model or not (the honest per-room check; the chip alone only says whether the building has a model file)."
@@ -366,7 +407,14 @@ export function RoomRegistry() {
                     </td>
                     <td className={td}>{stats.equipment.length} eq, {stats.desks.length} desks, {stats.openWr.length} open WR, {stats.completedWr} closed WR, {stats.schedules.length} PM{stats.freezes > 0 ? `, ${stats.freezes} freeze${stats.freezes > 1 ? "s" : ""}` : ""}</td>
                     <td className={td}>
-                      {canWrite && <button onClick={() => openWizard(roomKeyOf(room))} className="rounded bg-rose-600 px-2 py-0.5 text-xs font-semibold text-white hover:bg-rose-700">Decommission</button>}
+                      <div className="flex flex-wrap gap-1">
+                        <button onClick={() => void downloadSingleDoorLabel(room, labelCtx)}
+                          title="Download the printable door label for this room (A4 PDF, building color band + QR code of the room code)"
+                          className="flex items-center gap-1 rounded border px-2 py-0.5 text-xs font-semibold hover:bg-slate-100">
+                          <QrCode className="h-3 w-3" /> Door label
+                        </button>
+                        {canWrite && <button onClick={() => openWizard(roomKeyOf(room))} className="rounded bg-rose-600 px-2 py-0.5 text-xs font-semibold text-white hover:bg-rose-700">Decommission</button>}
+                      </div>
                     </td>
                   </tr>
                 );
