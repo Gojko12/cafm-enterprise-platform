@@ -47,7 +47,23 @@ export function pmAdherence(
   const nowMs = now.getTime();
   const scheduleById = new Map(schedules.map((schedule) => [schedule.ScheduleId, schedule] as const));
   const blueprintByCode = new Map(blueprints.map((blueprint) => [blueprint.ChecklistCode, blueprint] as const));
-  const pmWrs = wrs.filter((wr) => wr.WR_Type === "PM" && wr.ScheduleId && !isCancelled(wr));
+  // V148 (Section 197): count per OCCURRENCE, not per WR row - a non-cancelled WR with
+  // replacesWrId counts as the obligation's fulfillment; the cancelled original counts as
+  // cancelled only, never as fulfilled and never twice for the same occurrence.
+  const byOccurrence = new Map<string, BaseWorkRequest[]>();
+  for (const wr of wrs) {
+    if (wr.WR_Type !== "PM" || !wr.ScheduleId) continue;
+    const key = wr.PM_CycleKey ?? `${wr.ScheduleId}@${(wr.DueDate ?? "").slice(0, 10)}`;
+    const list = byOccurrence.get(key) ?? [];
+    list.push(wr);
+    byOccurrence.set(key, list);
+  }
+  const pmWrs = [...byOccurrence.values()].flatMap((group) => {
+    const active = group.filter((wr) => !isCancelled(wr));
+    if (!active.length) return []; // cancelled-only occurrence: cancelled, never fulfilled
+    const replacement = active.find((wr) => wr.replacesWrId);
+    return [replacement ?? active[0]];
+  });
   const rows = new Map<string, BlueprintAdherence>();
   for (const wr of pmWrs) {
     const schedule = scheduleById.get(wr.ScheduleId!);

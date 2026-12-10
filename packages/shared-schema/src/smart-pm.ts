@@ -130,6 +130,25 @@ export const EquipmentSuspensionSchema = z.object({
 });
 export type EquipmentSuspension = z.infer<typeof EquipmentSuspensionSchema>;
 
+// V148 (Section 197): one occurrence exception ledger entry on a PM_Schedule.
+// occurrenceKey = SiteId:ScheduleId:equipmentCode:originalDueDate (pm-suppression
+// occurrenceKey shape). "moved" re-plans at newDueDate (required for moved);
+// "cancelled" removes the occurrence from planning; "restored" re-enables it at the
+// effective date (latest "moved" newDueDate for the key, else the original date).
+export const OccurrenceExceptionSchema = z.object({
+  id: z.string().min(1),
+  occurrenceKey: z.string().min(1),
+  originalDueDate: z.iso.date(),
+  type: z.enum(["moved", "cancelled", "restored"]),
+  newDueDate: z.iso.date().optional(),
+  reason: z.string().min(1),
+  createdBy: z.string().min(1),
+  createdByName: z.string().min(1),
+  createdAt: z.iso.datetime(),
+  relatedWrId: z.string().optional(),
+});
+export type OccurrenceException = z.infer<typeof OccurrenceExceptionSchema>;
+
 export const PM_LegacyChecklistStandardSchema = z.object({
   ...PMSuppressionFields,
   regulatoryReferences: z.array(RegulatoryReferenceSchema).optional(),
@@ -224,6 +243,10 @@ export const PM_LegacyScheduleSchema = z
     impactSummary: z.string().optional(),
     // V147 (Section 196): optional per-equipment suspension windows (strip-safe for old bundles).
     equipmentSuspensions: z.array(EquipmentSuspensionSchema).optional(),
+    // V148 (Section 197): append-only occurrence exception ledger (exceptions ONLY -
+    // normal occurrences stay derived). Latest entry per occurrenceKey wins at
+    // generation; occurrence identity keeps the ORIGINAL due date in the key.
+    occurrenceExceptions: z.array(OccurrenceExceptionSchema).optional(),
     IsActive: z.boolean().default(true),
     CreatedBy: z.string().min(1),
     CreatedAt: z.string().min(1).optional(),
@@ -259,6 +282,17 @@ export const PM_LegacyScheduleSchema = z
         message: "A schedule must target equipment or a building, floor, or room.",
       });
     }
+    // V148 (Section 197): a "moved" exception must carry the new date. Nothing else is
+    // validated - exceptions never block saves.
+    (schedule.occurrenceExceptions ?? []).forEach((entry, index) => {
+      if (entry.type === "moved" && !entry.newDueDate) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["occurrenceExceptions", index, "newDueDate"],
+          message: "A moved occurrence exception requires the new due date.",
+        });
+      }
+    });
   });
 
 export const PM_ScheduleSchema = PM_LegacyScheduleSchema.superRefine((schedule, context) => {

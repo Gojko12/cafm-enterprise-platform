@@ -1725,3 +1725,14 @@ Web + shared-schema; mobile stays V51 (strip-not-reject verified against dist, z
 
 Rehearsals: R91 5/5, R92 3/3, R93 4/4, R94 4/4 (full lifecycle incl. no-backfill resume), R95 5/5 (temporary statuses), R96 3/3 (ladder interplay byte-identical) = 25/25 PASS; R97: V133 36/36, V134 20/20, V134.1 15/15, R29 21/21, battery 7/7 + clean, mobile vitest identical to HEAD.
 Health + web typecheck + schema build + build-cloud PASS; CRLF intact; mobile diff empty; PLATFORM_VERSION V147.
+
+V148 Section 197 pms occurrence exceptions and cancelled pm restoration.
+Web + shared-schema; mobile stays V51 (strip-not-reject verified against dist for occurrenceExceptions / replacesWrId / restorationReason; zero mobile files); no SQL; never pushed.
+
+- M1: optional occurrenceExceptions ledger on PM_Schedule (moved requires newDueDate via superRefine; nothing else validated) + optional replacesWrId/restorationReason on BaseWorkRequest. No stored PMSD records - normal occurrences stay derived; latest ledger entry per occurrenceKey wins.
+- M2: NEW lib/pm-restore.ts - restoreCancelledOccurrence verifies the cancelled WR (27) + cycle-key match + no existing valid replacement, then builds the replacement (allocateWorkRequestId, ORIGINAL PM_CycleKey, withCompiledScope, replacesWrId + restorationReason, Activity + "restored" ledger entry). Original cancelled WR byte-identical. Generation never regenerates cancelled PMs. pm-compliance counts per occurrence (PM_CycleKey) so a replacement counts once and the cancelled original never counts as fulfilled.
+- M3: NEW lib/pm-occurrence-exceptions.ts - applyExceptionToPlan (cancelled removed before planOccurrences; moved/restored re-planned at the effective date, originalDueDate kept for identity), moveOccurrenceWithWr (unstarted WR shifted + Activity; started/completed REFUSED), cancelOccurrence (REFUSED when a WR exists), restoreCancelledOccurrence; reason mandatory everywhere. pm-generation integrates: winners keyed by effective date, WR keeps original PM_CycleKey, NextDueDate advances from the rhythm position only. UI: PmOccurrenceExceptionsModal (markers + reason + consequence preview, gate = canDefinePMSchedule) from a new Exceptions column in PmSchedulesGrid; PmRestorePanel in PMWorkRequestPopup (1 import + 1 render line, file at 599/600).
+- M4: scheduling math + SmartPM byte-identical; V147 suspension composes (re-checked on both dates, always wins); caps hold; no SQL.
+
+Rehearsals: R98 5/5, R99 5/5, R100 8/8, R101 6/6, R102 4/4, R103 3/3 = 35/35 PASS; R104: V133 36/36, V134 20/20, V134.1 15/15, R29 21/21, V147 R91-R96 25/25, battery 7/7 + clean, mobile vitest identical to HEAD.
+Health + web typecheck + schema build + build-cloud PASS; CRLF intact; mobile diff empty; PLATFORM_VERSION V148.

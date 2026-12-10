@@ -7,6 +7,7 @@ import type { SuppressedPmOccurrence } from "@cafm/shared-schema";
 import { collisionWindow, compileChecklist, frequencyOf, isUnstarted, mergeSuppressionLogs, nextTickOnOrAfter, occurrenceKey, orderedFrequencies, planOccurrences, reconcileOpenPMs, resolveBlueprintSchedule, sameLadder, shiftDays, suppressionLog, withCompiledScope } from "./pm-suppression";
 import type { PmOccurrence } from "./pm-suppression";
 import { isOccurrenceSuspended } from "./pm-equipment-suspension";
+import { applyExceptionToPlan, effectiveDueDateFor, isOccurrenceCancelled } from "./pm-occurrence-exceptions";
 
 type Actor = { id: string; name: string; role: string };
 type GenerationInput = {
@@ -124,7 +125,23 @@ export function generatePMWorkRequests(input: GenerationInput): { workRequests: 
       consumed.add(key);
     }
   }
-  const candidatePlan = planOccurrences(planned.filter((item) => {
+  // V148 (Section 197): occurrence exceptions apply BEFORE planOccurrences (same hook style
+  // as the V147 suspension exclusion): ledger-cancelled occurrences are removed entirely,
+  // moved occurrences keep their original identity key but plan at the effective date.
+  // Composition with V147: suspension is re-checked on BOTH the original and the effective
+  // date and always wins - neither feature resurrects the other's exclusions.
+  const exceptioned = applyExceptionToPlan(planned).filter((item) => {
+    if (isOccurrenceSuspended({ schedule: item.schedule, equipmentCode: item.equipmentCode, dueDate: item.dueDate, equipment: input.equipment })) return false;
+    const original = item.originalDueDate;
+    if (original && original !== item.dueDate &&
+        isOccurrenceSuspended({ schedule: item.schedule, equipmentCode: item.equipmentCode, dueDate: original, equipment: input.equipment })) return false;
+    return true;
+  });
+  // Moved occurrences are eligible under their EFFECTIVE date as well as the rhythm date.
+  for (const item of exceptioned) {
+    if (item.originalDueDate) eligible.add(`${item.schedule.ScheduleId}:${item.dueDate}`);
+  }
+  const candidatePlan = planOccurrences(exceptioned.filter((item) => {
     if (consumed.has(occurrenceKey(item))) return false;
     const existing = existingByKey.get(occurrenceKey(item));
     return !existing || canCover(existing, item);
@@ -178,15 +195,24 @@ export function generatePMWorkRequests(input: GenerationInput): { workRequests: 
         // V147 (Section 196): a suspended occurrence never counts as processed, so a
         // skipped-only cycle does NOT advance NextDueDate (rhythm, anchor, history preserved).
         if (isOccurrenceSuspended({ schedule, equipmentCode, dueDate: due, equipment: input.equipment })) return false;
-        const key = occurrenceKey({ schedule, equipmentCode, dueDate: due });
-        return (eligible.has(`${schedule.ScheduleId}:${due}`) && existingByKey.has(key)) || winnerKeys.has(key) || plan.suppressed.some((entry) => occurrenceKey(entry.occurrence) === key && winnerKeys.has(occurrenceKey(entry.coveredBy)));
+        // V148 (Section 197): a ledger-cancelled occurrence never counts as processed either.
+        if (isOccurrenceCancelled(schedule, equipmentCode, due)) return false;
+        // Winners are keyed by the EFFECTIVE date; look up both rhythm and effective key.
+        const effective = effectiveDueDateFor(schedule, equipmentCode, due);
+        const key = occurrenceKey({ schedule, equipmentCode, dueDate: effective });
+        const rhythmKey = occurrenceKey({ schedule, equipmentCode, dueDate: due });
+        return (eligible.has(`${schedule.ScheduleId}:${due}`) && existingByKey.has(rhythmKey)) || winnerKeys.has(key) || winnerKeys.has(rhythmKey) || plan.suppressed.some((entry) => occurrenceKey(entry.occurrence) === key && winnerKeys.has(occurrenceKey(entry.coveredBy)));
       });
       if (!processed) continue;
       lastProcessed = due;
       if (++cycles > 1000) throw new Error(`Schedule ${schedule.ScheduleId} has too many overdue cycles; update its next due date.`);
       const baseCycle = createPMCycleKey(schedule.ScheduleId, due);
       for (const target of targets) {
-        const occurrence = { schedule, equipmentCode: target.code ?? pmTargetKey(schedule), dueDate: due };
+        // V148 (Section 197): winners are keyed by the EFFECTIVE date; the WR's dates use
+        // the effective date, while PM_CycleKey keeps the ORIGINAL rhythm date (identity
+        // preserved, dedupe holds). NextDueDate still advances from the rhythm position.
+        const effectiveDue = effectiveDueDateFor(schedule, target.code ?? pmTargetKey(schedule), due);
+        const occurrence = { schedule, equipmentCode: target.code ?? pmTargetKey(schedule), dueDate: effectiveDue };
         if (!winnerKeys.has(occurrenceKey(occurrence))) { skipped++; continue; }
         const cycle = `${baseCycle}::${target.code ?? "location"}`;
         const existing = existingByKey.get(occurrenceKey(occurrence)) ?? requests.find((wr) => wr.SiteId === input.siteId && wr.ScheduleId === schedule.ScheduleId &&
@@ -204,8 +230,8 @@ export function generatePMWorkRequests(input: GenerationInput): { workRequests: 
           Description: blueprint.Title, TradeId: blueprint.TradeId, TradeName: blueprint.TradeName,
           EquipmentCodes: target.code ? [target.code] : [], PM_CycleKey: cycle, ScheduleId: schedule.ScheduleId,
           ExpectedHours: blueprint.ExpectedHours, TotalTimeMinutes: 0, CreatedDate: today,
-          StartDate: addDays(due, -schedule.LeadTimeDays), StartDateTBD: false, DueDate: due,
-          MarginDate: addDays(due, schedule.MarginWindowDays), ...status,
+          StartDate: addDays(effectiveDue, -schedule.LeadTimeDays), StartDateTBD: false, DueDate: effectiveDue,
+          MarginDate: addDays(effectiveDue, schedule.MarginWindowDays), ...status,
           SiteId: input.siteId, bl_id: target.bl_id!, LevelName: target.LevelName, RoomCode: target.RoomCode,
           CreatedBy: input.actor.id, AssignedCraftpersonIds: [], AssignedUserIds: [], IsFrozen: false,
           RequiresSAT: false, RequiresDrawingUpdate: false, RequiresInventoryUpdate: false, AcceptanceGates: [],

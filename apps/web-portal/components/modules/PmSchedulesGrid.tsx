@@ -7,6 +7,7 @@ import type { DemoData } from "@/lib/cafm-data";
 import { SmartDataGrid } from "@/components/common/SmartDataGrid";
 import type { SmartGridColumn } from "@/components/common/SmartDataGrid";
 import { ScheduleBadges } from "./PmStakeholderTagging";
+import { PmOccurrenceExceptionsModal } from "./pm/PmOccurrenceExceptionsModal";
 
 const button = "rounded border bg-white px-2 py-1 text-xs disabled:opacity-40";
 
@@ -16,6 +17,8 @@ export function PmSchedulesGrid({ orders, blueprints, data, selected, onSelect, 
   onSelect: (ids: string[]) => void; onOpen: (order: PM_Schedule) => void;
 }) {
   const [teamFilter, setTeamFilter] = React.useState(""), [reqFilter, setReqFilter] = React.useState("");
+  // V148 (Section 197): occurrence exception manager per schedule.
+  const [exceptionsFor, setExceptionsFor] = React.useState<PM_Schedule | null>(null);
   const today = new Date().toISOString().slice(0, 10);
   const groupKey = (order: PM_Schedule) => order.suppressionMode === "independent" ? `standalone:${order.SiteId}:${order.ScheduleId}` : `${order.SiteId}:${pmTargetKey(order)}:${order.suppressionGroupKey}`;
   const bp = (order: PM_Schedule) => blueprints.find((item) => item.ChecklistCode === order.ChecklistCode);
@@ -66,6 +69,15 @@ export function PmSchedulesGrid({ orders, blueprints, data, selected, onSelect, 
         ))}</span>;
       } },
     { id: "teams", label: "Teams", defaultWidth: 180, value: teamsLabel, render: (order) => <ScheduleBadges order={order} /> },
+    // V148 (Section 197): exception count chip + manager trigger.
+    { id: "exceptions", label: "Exceptions", defaultWidth: 110,
+      value: (order) => String(order.occurrenceExceptions?.length ?? 0),
+      render: (order) => (
+        <button type="button" className={button} onClick={(event) => { event.stopPropagation(); setExceptionsFor(order); }}
+          title="Move / cancel / restore individual occurrences (reason mandatory)">
+          {(order.occurrenceExceptions?.length ?? 0) > 0 ? `${order.occurrenceExceptions!.length} exception(s) · manage` : "Manage…"}
+        </button>
+      ) },
   ];
 
   const rows = orders.filter((order) => (!teamFilter || order.affectedTeamIds?.includes(teamFilter)) && (!reqFilter || order.requirementIds?.includes(reqFilter)));
@@ -94,5 +106,6 @@ export function PmSchedulesGrid({ orders, blueprints, data, selected, onSelect, 
           onChange={(e) => onSelect(e.target.checked ? [...selected, order.ScheduleId] : selected.filter((id) => id !== order.ScheduleId))} />,
       }}
     />
+    {exceptionsFor && <PmOccurrenceExceptionsModal order={exceptionsFor} onClose={() => setExceptionsFor(null)} />}
   </section>;
 }

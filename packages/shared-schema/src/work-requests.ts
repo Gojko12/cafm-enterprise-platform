@@ -347,6 +347,11 @@ export const BaseWorkRequestSchema = z.object({
   // V147 (Section 196): copied from the blueprint at PM generation (same copy philosophy
   // as ChecklistSteps); optional so every existing WR stays valid unchanged.
   regulatoryReferences: z.array(RegulatoryReferenceSchema).optional(),
+  // V148 (Section 197): set ONLY on a restoration replacement WR - the original cancelled
+  // WR id it replaces (the original is never modified; the replacement keeps the ORIGINAL
+  // PM_CycleKey so every duplicate-prevention path applies).
+  replacesWrId: z.string().optional(),
+  restorationReason: z.string().optional(),
   ChecklistStandardCode: z.string().optional(),
   ChecklistCompleted: z.boolean().optional(),
   ChecklistIncompleteOverride: z.object({

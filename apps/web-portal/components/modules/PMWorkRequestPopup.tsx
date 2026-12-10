@@ -39,6 +39,7 @@ import { PMStatusActionBar, type PmHoldReason } from "./pm/PMStatusActionBar";
 import { PMFreezeBanner } from "./pm/PMFreezeBanner";
 import { PmSuspensionBanner } from "./pm/PmSuspensionBanner";
 import { PmRegulatoryReferences } from "./pm/PmRegulatoryReferences";
+import { PmRestorePanel } from "./pm/PmRestorePanel";
 import { PMAssignCraftpersonModal } from "./pm/PMAssignCraftpersonModal";
 import { applyChecklistResult, applyChecklistFinish } from "./pm/pm-checklist-updates";
 import { createFollowUpFastJob } from "@/lib/pm-follow-up";
@@ -92,11 +93,9 @@ export function PMWorkRequestPopup({
   const { activeSiteId, activePerson } = useSiteContext();
   const { currentRole } = useApp(); // V129 (Section 178): an open WR Details Popup means live-watch 1s polls on every tab (especially Checklist), so a technician's mobile answer shows up in ~1-2s.
   useEffect(() => { setLiveWatch(true); return () => setLiveWatch(false); }, []);
-  const terminalReadOnly = isWrTerminal(workRequest);
-  const statusReadOnly = workRequest.Percentage === 27 || workRequest.Percentage === 100;
+  const terminalReadOnly = isWrTerminal(workRequest); const statusReadOnly = workRequest.Percentage === 27 || workRequest.Percentage === 100;
   const governanceActor = workRequest.SiteId === activeSiteId ? resolveGovernanceActor(data, activeSiteId, activePerson) : null;
-  const canCompletePm = actorCanPmAction(governanceActor, "pmWorkRequests.complete", data.featurePermissionOverrides);
-  const canCancelPm = actorCanPmAction(governanceActor, "pmWorkRequests.cancel", data.featurePermissionOverrides);
+  const canCompletePm = actorCanPmAction(governanceActor, "pmWorkRequests.complete", data.featurePermissionOverrides); const canCancelPm = actorCanPmAction(governanceActor, "pmWorkRequests.cancel", data.featurePermissionOverrides);
   const coordinationItem = useMemo(() => buildCoordinationItems(data, 0).find((entry) => entry.wrId === workRequest.WR_ID), [data, workRequest.WR_ID]);
   const [activeTab, setActiveTab] = useState<(typeof TABS)[number]>(initialTab);
   useEffect(() => { setActiveTab(initialTab); }, [initialTab, workRequest.WR_ID]);
@@ -538,6 +537,7 @@ export function PMWorkRequestPopup({
           <PmSuspensionBanner workRequest={workRequest} equipment={equipment} schedules={data.schedules} />
           {activeTab === "Work request details" && <PMDetailsPanel workRequest={workRequest} renderGroup={renderGroup} renderField={renderField} equipment={equipment} setInstallation={setInstallation} blueprint={blueprint} />}
           {activeTab === "Work request details" && <PmRegulatoryReferences references={workRequest.regulatoryReferences ?? blueprint?.regulatoryReferences} />}
+          {activeTab === "Work request details" && <PmRestorePanel workRequest={workRequest} />}
 
           {activeTab === "Labor, parts & Completion" && <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">

@@ -3773,3 +3773,95 @@ web typecheck + build-cloud PASS, CRLF intact on every touched file.
 
 Verification: PLATFORM_VERSION V147, MOBILE_APP_VERSION still V51, mobile diff empty.
 No SQL, NEVER pushed.
+
+## Section 197: PMS occurrence exceptions + cancelled-PM restoration (V148, mobile V51 unchanged)
+
+CONTEXT (Assessment 02 roadmap, locked): V148 = items 4+5 (safe restoration of cancelled PM
+occurrences, individual occurrence exceptions). V149 = integrity checks, V150 = automatic
+generation engine - NOT built here. V147 committed first (53de187).
+
+DESIGN DECISIONS (locked): NO CIFM-style stored PMSD records - normal occurrences stay
+DERIVED dynamically; the ledger holds EXCEPTIONS ONLY. The ledger lives ON the PM_Schedule
+record (occurrence identity embeds ScheduleId). Append-only history; the LATEST entry per
+occurrenceKey wins at generation. Restore semantics: a "restored" entry re-enables planning
+at the effective date (latest "moved" newDueDate for the key, else the original date).
+
+MISSION 1 (ledger schema): PM_Schedule gained optional `occurrenceExceptions`
+([{ id, occurrenceKey, originalDueDate, type: moved|cancelled|restored, newDueDate?,
+reason, createdBy, createdByName, createdAt, relatedWrId? }]); superRefine: "moved"
+requires newDueDate, nothing else is validated (never blocks saves). BaseWorkRequest
+gained optional `replacesWrId` + `restorationReason` (set ONLY on restoration replacements).
+
+MISSION 2 (safe restoration, item 4): NEW lib/pm-restore.ts (pure, 131 lines).
+restoreCancelledOccurrence verifies the WR is really cancelled (Percentage 27) and occupies
+the occurrence (PM_CycleKey match), verifies NO valid replacement already exists
+(replacesWrId === cancelled id && !cancelled, or a restored ledger entry with relatedWrId),
+then builds the replacement WR: id via allocateWorkRequestId (V140 rule), DueDate =
+original (or a chosen new date), StartDate/MarginDate via LeadTimeDays/MarginWindowDays,
+PM_CycleKey = the ORIGINAL occurrence cycle (all duplicate-prevention paths apply),
+checklist from the active blueprint + withCompiledScope (inherited steps stay valid),
+replacesWrId + restorationReason set, Activity entry naming the original + reason, and a
+"restored" ledger entry with relatedWrId. The ORIGINAL cancelled WR is never modified,
+deleted or unfrozen (byte-identical after restore - rehearsed). Generation NEVER creates
+replacements for cancelled WRs; the cancelled-occupation behavior is unchanged (R100).
+Analytics distinction (surgical, in lib/analytics/pm-compliance.ts pmAdherence):
+obligations are counted PER OCCURRENCE (PM_CycleKey group) - a non-cancelled WR with
+replacesWrId counts as the fulfillment, the cancelled original counts as cancelled only,
+never fulfilled, never twice (R103 proves all three scenarios, zero double count).
+
+MISSION 3 (exceptions move/cancel/restore, item 5): NEW lib/pm-occurrence-exceptions.ts
+(pure, 200 lines): latestExceptions (latest wins), effectiveDueDateFor, applyExceptionToPlan
+(cancelled removed ENTIRELY before planOccurrences - same hook style as the V147 suspension
+exclusion; moved/restored re-planned at the EFFECTIVE date with originalDueDate kept for
+identity), isOccurrenceCancelled, findOccurrenceWr, moveOccurrenceWithWr (reason mandatory;
+unstarted WR shifts DueDate/StartDate/MarginDate by the same offset + Activity entry;
+STARTED or COMPLETED WR => move REFUSED as unsafe), cancelOccurrence (REFUSED when any WR
+exists for the occurrence - WRs are never silently cancelled), restoreCancelledOccurrence
+(ledger "restored" entry). GENERATION INTEGRATION (pm-generation.ts): planned occurrences
+pass through applyExceptionToPlan before planOccurrences; winners are keyed by the effective
+date; the created WR carries the effective dates but PM_CycleKey = ORIGINAL rhythm date;
+NextDueDate advances from the rhythm position only (never double-steps; ledger-cancelled
+and suspended occurrences never count as processed). V147 composition: suspension is
+re-checked on BOTH rhythm and effective dates and always wins; neither feature resurrects
+the other's exclusions. PREVIEW/UI: NEW pm/PmOccurrenceExceptionsModal.tsx (upcoming
+occurrences via tickDates with amber moved / strikethrough cancelled / green restored
+markers, Move|Cancel|Restore with mandatory reason + consequence preview; authorization =
+canDefinePMSchedule, the same schedule-edit gate as the smart-pm page) opened from a new
+"Exceptions" column in PmSchedulesGrid; NEW pm/PmRestorePanel.tsx ("Restore / Create
+replacement PM", mandatory reason) rendered in PMWorkRequestPopup with 1 import + 1 render
+line (file kept at 599 under the 600 cap via two formatting-only line joins).
+
+MISSION 4 (unchanged): deterministic scheduling math byte-identical (frequency, anchor,
+PM_FREQUENCY_RANKS, getPmCycle, tickDates); SmartPM planOccurrences/collision windows
+byte-identical; SuppressedPmOccurrence + reconcileOpenPMs untouched; no floating
+scheduling / weekend shifting / end dates / PM notifications / separate PMS calendar /
+version rollback / new Excel reports; historical WRs never modified to make tests pass.
+Caps hold (route 664/665, cafm-store 684/685, portal-sync 594/600, popup 599/600,
+EquipmentRegistry untouched). CRLF everywhere. No SQL. MOBILE FINDING: verified against
+dist - old V51-bundle schemas STRIP occurrenceExceptions / replacesWrId /
+restorationReason and still parse (never reject); new schemas parse legacy records clean,
+keep valid values, reject "moved" without newDueDate; mobile never generates PMs or edits
+statuses, so nothing written back can drop the fields. Zero mobile files, stays V51.
+
+REHEARSALS (esbuild bundle of the real libs): R98 5/5 PASS (move 15 Mar -> 22 Mar with
+reason; ledger entry correct; other rhythm dates + frequency/anchor unchanged; preview
+marker; generation creates ONE WR due 22 Mar with the 15 Mar original cycle key; repeat =
+zero duplicates; NextDueDate advances once to 15 Jun). R99 5/5 PASS (cancel 15 Jun with no
+WR; excluded from plan and generation; restore appends entry; latest-wins; next generation
+creates exactly one WR due 15 Jun; ledger holds both entries). R100 8/8 PASS (cancelled-WR
+lifecycle: generation does NOT regenerate cancelled WRs; restore creates replacement with
+replacesWrId + reason + original cycle key + instances; original byte-identical; second
+restore refused; post-restore generation zero duplicates; adherence counts replacement
+exactly once open and once late when completed; cancelled-only counts neither). R101 6/6
+PASS (move refused when WR started/completed; reason mandatory; ledger-cancel refused when
+a WR exists; restore refused when WR not cancelled). R102 4/4 PASS (plan-level: control
+collision yearly-wins; moved occurrence leaves the window with no spurious suppression;
+cancelled occurrence removed so the yearly sibling plans normally; generation smoke shows
+the relocated WR; suppression logs elsewhere identical). R103 3/3 PASS (analytics: three
+scenarios, zero double counting). R104 regression: V133 36/36, V134 20/20, V134.1 15/15,
+R29 21/21, V147 R91-R96 25/25, battery 7/7 PASS + clean, mobile vitest byte-identical to
+HEAD (33 pre-existing failures, same baseline), check-code-health + web typecheck +
+schema build + build-cloud PASS, CRLF intact on every touched file, no SQL.
+
+Verification: PLATFORM_VERSION V148, MOBILE_APP_VERSION still V51, mobile diff empty.
+No SQL, NEVER pushed.
