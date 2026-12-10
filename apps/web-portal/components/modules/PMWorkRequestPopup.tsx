@@ -37,6 +37,8 @@ import { PMAuditLogPanel } from "./pm/PMAuditLogPanel";
 import { PMSmartChecklistPanel } from "./pm/PMSmartChecklistPanel";
 import { PMStatusActionBar, type PmHoldReason } from "./pm/PMStatusActionBar";
 import { PMFreezeBanner } from "./pm/PMFreezeBanner";
+import { PmSuspensionBanner } from "./pm/PmSuspensionBanner";
+import { PmRegulatoryReferences } from "./pm/PmRegulatoryReferences";
 import { PMAssignCraftpersonModal } from "./pm/PMAssignCraftpersonModal";
 import { applyChecklistResult, applyChecklistFinish } from "./pm/pm-checklist-updates";
 import { createFollowUpFastJob } from "@/lib/pm-follow-up";
@@ -88,9 +90,7 @@ export function PMWorkRequestPopup({
   const { data, setData, commitSnapshot } = useCafmStore();
   const { permissions, profile } = useActiveUserPermissions();
   const { activeSiteId, activePerson } = useSiteContext();
-  const { currentRole } = useApp();
-  // V129 (Section 178): an open WR Details Popup means live-watch 1s polls on every
-  // tab (especially Checklist), so a technician's mobile answer shows up in ~1-2s.
+  const { currentRole } = useApp(); // V129 (Section 178): an open WR Details Popup means live-watch 1s polls on every tab (especially Checklist), so a technician's mobile answer shows up in ~1-2s.
   useEffect(() => { setLiveWatch(true); return () => setLiveWatch(false); }, []);
   const terminalReadOnly = isWrTerminal(workRequest);
   const statusReadOnly = workRequest.Percentage === 27 || workRequest.Percentage === 100;
@@ -535,7 +535,9 @@ export function PMWorkRequestPopup({
           {statusReadOnly && governanceActor?.isAdmin ? <AdminOverrideControls title="Reactivate PM (Admin)" kind="pm-reactivation" wrId={workRequest.WR_ID}
             current={workRequest.Percentage} choices={[[50, "Issued"], [55, "On Hold for Access"], [78, "Technically Completed"]]} onSubmit={reactivate} /> : null}
           <PMFreezeBanner workRequest={workRequest} activeFreezes={wrFreezes} allFreezes={data.locationFreezes ?? []} />
+          <PmSuspensionBanner workRequest={workRequest} equipment={equipment} schedules={data.schedules} />
           {activeTab === "Work request details" && <PMDetailsPanel workRequest={workRequest} renderGroup={renderGroup} renderField={renderField} equipment={equipment} setInstallation={setInstallation} blueprint={blueprint} />}
+          {activeTab === "Work request details" && <PmRegulatoryReferences references={workRequest.regulatoryReferences ?? blueprint?.regulatoryReferences} />}
 
           {activeTab === "Labor, parts & Completion" && <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { LocationHierarchySchema, SiteIdSchema } from "./locations.js";
-import { PM_ScheduleStepSchema, PM_StepAuditLogSchema, PM_WorkRequestStepSchema, PMTargetFields } from "./smart-pm.js";
+import { PM_ScheduleStepSchema, PM_StepAuditLogSchema, PM_WorkRequestStepSchema, PMTargetFields, RegulatoryReferenceSchema } from "./smart-pm.js";
 import { CalendarDateSchema, LocalDateTimeSchema } from "./dispatch.js";
 import { SatisfactionSurveyRecordSchema, UrgencyCodeSchema } from "./sla.js";
 
@@ -344,6 +344,9 @@ export const BaseWorkRequestSchema = z.object({
     ESA_IM: z.string().optional(),
   }).optional(),
   ChecklistSteps: z.array(PM_ScheduleStepSchema).optional(),
+  // V147 (Section 196): copied from the blueprint at PM generation (same copy philosophy
+  // as ChecklistSteps); optional so every existing WR stays valid unchanged.
+  regulatoryReferences: z.array(RegulatoryReferenceSchema).optional(),
   ChecklistStandardCode: z.string().optional(),
   ChecklistCompleted: z.boolean().optional(),
   ChecklistIncompleteOverride: z.object({

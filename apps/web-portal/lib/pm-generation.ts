@@ -6,6 +6,7 @@ import type { BaseWorkRequest, Equipment, PM_ChecklistStandard, PM_Schedule, Sit
 import type { SuppressedPmOccurrence } from "@cafm/shared-schema";
 import { collisionWindow, compileChecklist, frequencyOf, isUnstarted, mergeSuppressionLogs, nextTickOnOrAfter, occurrenceKey, orderedFrequencies, planOccurrences, reconcileOpenPMs, resolveBlueprintSchedule, sameLadder, shiftDays, suppressionLog, withCompiledScope } from "./pm-suppression";
 import type { PmOccurrence } from "./pm-suppression";
+import { isOccurrenceSuspended } from "./pm-equipment-suspension";
 
 type Actor = { id: string; name: string; role: string };
 type GenerationInput = {
@@ -85,7 +86,12 @@ export function generatePMWorkRequests(input: GenerationInput): { workRequests: 
       if (count > 1000) throw new Error(`Schedule ${schedule.ScheduleId} has too many overdue cycles.`);
       dates.push(due);
       if (selected.includes(schedule) && (input.mode === "horizon" ? addDays(due, -schedule.LeadTimeDays) <= horizon : dates.length === 1)) eligible.add(`${schedule.ScheduleId}:${due}`);
-      for (const equipmentCode of schedule.EquipmentCodes.length ? schedule.EquipmentCodes : [pmTargetKey(schedule)]) planned.push({ schedule, equipmentCode, dueDate: due });
+      for (const equipmentCode of schedule.EquipmentCodes.length ? schedule.EquipmentCodes : [pmTargetKey(schedule)]) {
+        // V147 (Section 196): suspended equipment occurrences are excluded BEFORE
+        // planOccurrences, so they neither cover nor are covered by ladder siblings.
+        if (isOccurrenceSuspended({ schedule, equipmentCode, dueDate: due, equipment: input.equipment })) continue;
+        planned.push({ schedule, equipmentCode, dueDate: due });
+      }
       due = nextDue(schedule, due, included);
     }
     dueDates.set(schedule.ScheduleId, dates);
@@ -98,7 +104,8 @@ export function generatePMWorkRequests(input: GenerationInput): { workRequests: 
     const occurrence = { schedule, equipmentCode: wr.EquipmentCodes[0] ?? pmTargetKey(schedule), dueDate: wr.DueDate.slice(0, 10) };
     existingByKey.set(occurrenceKey(occurrence), wr);
     if (sameLadder(schedule, schedule, occurrence.equipmentCode) && occurrence.dueDate >= earliest && occurrence.dueDate <= end &&
-        !planned.some((item) => occurrenceKey(item) === occurrenceKey(occurrence))) planned.push(occurrence);
+        !planned.some((item) => occurrenceKey(item) === occurrenceKey(occurrence)) &&
+        !isOccurrenceSuspended({ schedule, equipmentCode: occurrence.equipmentCode, dueDate: occurrence.dueDate, equipment: input.equipment })) planned.push(occurrence);
   }
   const canCover = (wr: BaseWorkRequest, occurrence: PmOccurrence) => wr.Percentage !== 27 && !wr.suppressedByWrId &&
     (isUnstarted(wr) || compileChecklist(occurrence.schedule, occurrence.equipmentCode, input.schedules, input.blueprints)
@@ -168,6 +175,9 @@ export function generatePMWorkRequests(input: GenerationInput): { workRequests: 
     let lastProcessed: string | undefined;
     for (const due of dueDates.get(schedule.ScheduleId) ?? []) {
       const processed = (schedule.EquipmentCodes.length ? schedule.EquipmentCodes : [pmTargetKey(schedule)]).some((equipmentCode) => {
+        // V147 (Section 196): a suspended occurrence never counts as processed, so a
+        // skipped-only cycle does NOT advance NextDueDate (rhythm, anchor, history preserved).
+        if (isOccurrenceSuspended({ schedule, equipmentCode, dueDate: due, equipment: input.equipment })) return false;
         const key = occurrenceKey({ schedule, equipmentCode, dueDate: due });
         return (eligible.has(`${schedule.ScheduleId}:${due}`) && existingByKey.has(key)) || winnerKeys.has(key) || plan.suppressed.some((entry) => occurrenceKey(entry.occurrence) === key && winnerKeys.has(occurrenceKey(entry.coveredBy)));
       });
@@ -200,6 +210,9 @@ export function generatePMWorkRequests(input: GenerationInput): { workRequests: 
           CreatedBy: input.actor.id, AssignedCraftpersonIds: [], AssignedUserIds: [], IsFrozen: false,
           RequiresSAT: false, RequiresDrawingUpdate: false, RequiresInventoryUpdate: false, AcceptanceGates: [],
           ChecklistSteps: structuredClone(blueprint.Steps), ChecklistResults: [], UpdatedAt: timestamp,
+          // V147 (Section 196): copy the blueprint's optional regulatory references onto the
+          // generated PM WR (same copy philosophy as ChecklistSteps).
+          ...(blueprint.regulatoryReferences?.length ? { regulatoryReferences: structuredClone(blueprint.regulatoryReferences) } : {}),
           ChecklistInstances: blueprint.Steps.map((step) => ({
             StepInstanceId: `${wrId}:${step.StepId}`, WR_ID: wrId, ScheduleId: schedule.ScheduleId,
             ChecklistCode: blueprint.ChecklistCode, StepId: step.StepId, Title: step.Title,

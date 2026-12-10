@@ -51,6 +51,20 @@ export function PmSchedulesGrid({ orders, blueprints, data, selected, onSelect, 
     { id: "next", label: "Next Occurrence", defaultWidth: 120, value: (order) => formatDateDDMMYYYY(nextDue(order)) || "No winning visits", sortValue: (order) => nextDue(order) },
     { id: "wrsYear", label: "WRs/Year", defaultWidth: 85, value: (order) => wrsPerYear(order).toFixed(1), sortValue: (order) => wrsPerYear(order) },
     { id: "openWrs", label: "Open WRs", defaultWidth: 85, value: (order) => String(openWrs(order)), sortValue: (order) => openWrs(order) },
+    // V147 (Section 196): per-equipment suspension chip + reason (open windows only).
+    { id: "suspension", label: "Suspension", defaultWidth: 220,
+      value: (order) => (order.equipmentSuspensions ?? []).filter((entry) => !entry.resumedAt).map((entry) => `${entry.equipmentCode}: ${entry.status}`).join(", "),
+      render: (order) => {
+        const open = (order.equipmentSuspensions ?? []).filter((entry) => !entry.resumedAt);
+        if (!open.length) return <span className="text-slate-300">—</span>;
+        return <span className="flex flex-wrap gap-1">{open.map((entry) => (
+          <span key={`${entry.equipmentCode}-${entry.suspendedAt}`}
+            title={`${entry.equipmentCode} suspended since ${formatDateDDMMYYYY(entry.suspendedAt)} by ${entry.suspendedByName}${entry.reason ? ` — ${entry.reason}` : ""}`}
+            className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+            {entry.equipmentCode} suspended ({entry.status})
+          </span>
+        ))}</span>;
+      } },
     { id: "teams", label: "Teams", defaultWidth: 180, value: teamsLabel, render: (order) => <ScheduleBadges order={order} /> },
   ];
 

@@ -11,6 +11,7 @@ import { useActiveUserPermissions, useCafmStore } from "@/lib/cafm-store";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
 import { resolveEquipmentLocation } from "@/lib/equipment-locator";
 import { equipmentChangeDescriptions } from "@/lib/equipment-activity";
+import { applyEquipmentStatusSuspensions } from "@/lib/pm-equipment-suspension";
 import { applyEquipmentMoveWithWorkRequests, findOpenReferencingWorkRequests, locationLabelOf, moveWrChoiceIds, type EquipmentMoveTarget, type MoveWrChoice } from "@/lib/equipment-move";
 import { newestFirst } from "@/lib/history-order";
 import { SuppressionLog } from "./SuppressionWorkspace";
@@ -459,11 +460,19 @@ function EquipmentDetails({ item, onClose, onSelect }: { item: Equipment; onClos
       if (!current) { queueMicrotask(() => setError("Equipment no longer exists.")); return state; }
       const descriptions = equipmentChangeDescriptions(current, parsedData, activePerson);
       const now = new Date().toISOString();
-      const next = { ...parsedData, Activity: [...(current?.Activity ?? []), ...descriptions.map((text) => ({ id: crypto.randomUUID(), kind: "log" as const, actorId: activePerson, actorName: activePerson, actorRole: "", createdAt: now, text }))] };
+      let next = { ...parsedData, Activity: [...(current?.Activity ?? []), ...descriptions.map((text) => ({ id: crypto.randomUUID(), kind: "log" as const, actorId: activePerson, actorName: activePerson, actorRole: "", createdAt: now, text }))] };
+      // V147 (Section 196): a Status change to/from a suspending status opens/closes PM
+      // suspension windows on every active equipment-targeting schedule of the site.
+      // Pure + idempotent helper; its Activity entries are appended to the equipment record.
+      const suspension = applyEquipmentStatusSuspensions({
+        siteId: item.SiteId, equipmentBefore: current, equipmentAfter: next,
+        schedules: state.schedules, now, actor: { id: activePerson, name: activePerson, role: "" },
+      });
+      if (suspension.activityEntries.length) next = { ...next, Activity: [...next.Activity, ...suspension.activityEntries] };
       const moved = applyEquipmentMoveWithWorkRequests({ equipment: state.equipment, workRequests: state.workRequests, siteId: item.SiteId, equipmentCode: item.EquipmentCode,
         nextEquipment: next, target, movedWrIds, actor: { id: activePerson, name: activePerson, role: "" }, now });
       queueMicrotask(() => { setBaseline(next); setDraft(next); });
-      return { ...state, equipment: moved.equipment, workRequests: moved.workRequests };
+      return { ...state, equipment: moved.equipment, workRequests: moved.workRequests, schedules: suspension.schedules };
     });
   const confirmMove = (choice: MoveWrChoice) => {
     if (!pendingMove) return;

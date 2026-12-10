@@ -3686,3 +3686,90 @@ identical to V145 baseline).
 Verification: check-code-health PASS, web typecheck PASS, build-cloud PASS, CRLF intact
 on all touched files, PLATFORM_VERSION V146, MOBILE_APP_VERSION still V51, mobile diff
 empty. No SQL, NEVER pushed.
+
+## Section 196: PM regulatory references + automatic PM suspension for inactive equipment (V147, mobile V51 unchanged)
+
+CONTEXT (customer PM decision, locked): implement EXACTLY two improvements - optional
+regulatory references on PM blueprints, and automatic PM suspension for inactive
+equipment. Analytics 2.0 (V146) stays as is. Explicitly NOT built: annual-plan approval,
+mandatory documents, mandatory spare-parts definitions, electronic signatures.
+
+MISSION 1 (regulatory references): shared-schema smart-pm.ts gained
+RegulatoryReferenceSchema ({ id, kind: Regulation|Standard|Internal Procedure|Other,
+label, reference, url? }) + REGULATORY_REFERENCE_KINDS, and
+PM_LegacyChecklistStandardSchema (hence both blueprint schemas) gained
+`regulatoryReferences: z.array(RegulatoryReferenceSchema).optional()` - absent = valid,
+never blocks create/save/execute, no approval workflow. BaseWorkRequest
+(work-requests.ts) gained the same optional field. pm-generation.ts copies
+blueprint.regulatoryReferences onto every generated PM WR (same copy philosophy as
+ChecklistSteps). UI: NEW components/modules/pm/BlueprintRegulatoryReferences.tsx
+(add/remove rows, kind select, label + reference + optional URL) rendered by
+ChecklistBuilder (state + payload + 1 render line); NEW
+components/modules/pm/PmRegulatoryReferences.tsx (kind badge, label, reference, link)
+rendered by PMWorkRequestPopup (1 import + 1 render line, details tab) and by
+PMDetailsPanel (WR copy, blueprint fallback).
+
+MISSION 2 (automatic PM suspension): SUSPENDING_EQUIPMENT_STATUSES =
+["Out Of Service", "In Storage", "Salvaged", "Disposed Of", "Sold"]. NOT suspending:
+"Repair" (explicitly temporary), "In Engineering" (commissioning), "In Service".
+Legacy inputs normalize first ("Decommissioned" -> "Out Of Service", so it DOES
+suspend). Granularity: PER SCHEDULE + PER EQUIPMENT - a multi-equipment schedule keeps
+generating for its other equipment; location-based schedules (no EquipmentCodes) are
+NEVER suspended. shared-schema: PM_Schedule gained optional `equipmentSuspensions`
+([{ equipmentCode, status, reason?, suspendedAt, suspendedBy, suspendedByName,
+resumedAt?, resumedBy?, resumeNote? }]). NEW lib/pm-equipment-suspension.ts (pure,
+178 lines): isEquipmentPmSuspended, openSuspensionFor, isOccurrenceSuspended (due inside
+ANY window open or closed, OR equipment in a suspending status today - belt and braces
+for status changes made by other paths), countMissedOccurrences (tickDates over the
+window), and applyEquipmentStatusSuspensions({ siteId, equipmentBefore, equipmentAfter,
+schedules, now, actor }) - opens windows on every active equipment-targeting schedule of
+the site on a suspending transition, closes them (resumedAt + resumeNote with the missed
+count + NextDueDate advanced to the first tick strictly after the resume moment, so the
+next run produces ONLY that first occurrence - no backlog) on resume; idempotent; returns
+the equipment Activity entries (code, old -> new status, affected schedule ids, actor).
+TRIGGER: EquipmentRegistry writeSave calls the helper and merges schedules + Activity
+(+13 lines, file stays under the 600 cap). GENERATION GUARD: pm-generation.ts excludes
+suspended occurrences from `planned` BEFORE planOccurrences (both the fresh and the
+existing-WR re-plan pushes) and from the `processed` check, so skipped-only cycles never
+advance NextDueDate and a fully suspended schedule keeps NextDueDate/frequency/anchor/
+history untouched. EXISTING WRs are never cancelled/deleted/modified: a PM WR whose
+equipment is suspended shows NEW pm/PmSuspensionBanner.tsx (code, status, since, reason)
+in PMWorkRequestPopup (1 import + 1 render line; the file was compressed by 2
+formatting-only lines to stay under the 600 cap). PmSchedulesGrid gained a per-equipment
+suspension chip column with the reason in the tooltip.
+
+MISSION 3 (mobile finding): mobile V51 parses schedules, blueprints, equipment and WRs
+through the shared zod objects with STRIP-NOT-REJECT semantics (portal-sync.ts z.custom
+around safeParse; zod z.object default strips unknown keys) - verified against dist: old
+V51-bundle schemas strip equipmentSuspensions / regulatoryReferences and still parse;
+new schemas parse legacy records clean, keep valid values, reject junk. Mobile never
+generates PMs and never edits equipment Status, so nothing written back can drop the
+fields. Zero mobile file changes, stays V51.
+
+MISSION 4 (unchanged): evaluatePmGate byte-identical; SmartPM suppression semantics
+byte-identical (suspended occurrences are excluded before planOccurrences, so they
+neither cover nor are covered by ladder siblings; suppression logs for active equipment
+unchanged); Analytics 2.0 zero changes; no SQL; route 664/665, cafm-store 684/685,
+portal-sync 594/600 caps hold; existing blueprints/schedules/equipment/WRs need no
+migration. CRLF everywhere.
+
+REHEARSALS (esbuild bundle of the real pm-equipment-suspension + pm-generation +
+shared-schema, live route for the battery): R91 5/5 PASS (absent=valid, junk kind
+rejected, refs copied onto every generated WR, WR schema round-trip, no-refs blueprint
+yields no key). R92 3/3 PASS (windows on ALL active equipment-targeting schedules,
+location schedule untouched, Activity entry with code/status/ids/actor, idempotent
+re-save). R93 4/4 PASS (no WR for suspended equipment, sibling still generates, fully
+suspended schedule keeps NextDueDate, location schedule unaffected, NextDueDate advanced
+only by processed occurrences). R94 4/4 PASS (full lifecycle: generate -> suspend (no new
+WR, existing WR byte-identical, NextDueDate preserved) -> resume (window closed, missed
+count in resumeNote, NextDueDate = first tick after resume) -> exactly ONE new WR at that
+tick, no backlog, no duplicate). R95 5/5 PASS (Repair/In Engineering/In Service do not
+suspend and PMs continue; the five statuses do; legacy Decommissioned suspends). R96 3/3
+PASS (ladder winners + suppression logs for the active equipment byte-identical with a
+suspended sibling vs sibling removed; nothing generated for the suspended one). R97:
+V133 36/36, V134 20/20, V134.1 15/15, R29 21/21, battery 7/7 PASS + clean, mobile vitest
+byte-identical to HEAD (33 pre-existing failures, same baseline), check-code-health +
+web typecheck + build-cloud PASS, CRLF intact on every touched file.
+
+Verification: PLATFORM_VERSION V147, MOBILE_APP_VERSION still V51, mobile diff empty.
+No SQL, NEVER pushed.

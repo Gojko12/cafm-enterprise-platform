@@ -2,10 +2,11 @@
 
 import React, { useState } from "react";
 import { Plus, Trash2, ChevronDown, ChevronUp } from "lucide-react";
-import type { PM_ChecklistStandard, PM_ScheduleStep } from "@cafm/shared-schema";
+import type { PM_ChecklistStandard, PM_ScheduleStep, RegulatoryReference } from "@cafm/shared-schema";
 import { CLASSICAL_TRADES, PM_ChecklistStandardSchema, PM_FREQUENCY_RANKS } from "@cafm/shared-schema";
 import type { PMFrequencyCode } from "@cafm/shared-schema";
 import { nextBlueprintCode } from "@/lib/pm-orders";
+import { BlueprintRegulatoryReferences } from "./pm/BlueprintRegulatoryReferences";
 
 interface ChecklistBuilderProps {
   onSave?: (checklist: PM_ChecklistStandard) => void;
@@ -24,6 +25,8 @@ export function ChecklistBuilder({ onSave, initialBlueprint, inheritedSteps = []
   const [trade, setTrade] = useState(initialBlueprint?.TradeId || blueprintDefaults?.TradeId || "");
   const [expectedHours, setExpectedHours] = useState(initialBlueprint?.ExpectedHours || 0);
   const [steps, setSteps] = useState<PM_ScheduleStep[]>(initialBlueprint?.Steps || []);
+  // V147 (Section 196): optional regulatory references, copied onto generated PM WRs.
+  const [regulatoryReferences, setRegulatoryReferences] = useState<RegulatoryReference[]>(initialBlueprint?.regulatoryReferences ?? []);
   const [expandedStep, setExpandedStep] = useState<string | null>(null);
   const [lockedFrequency, setLockedFrequency] = useState<PMFrequencyCode | undefined>(initialBlueprint?.frequencyCode ?? blueprintDefaults?.frequencyCode);
   const code = initialBlueprint?.ChecklistCode ?? nextBlueprintCode(allBlueprints ?? [], lockedFrequency ?? "03M", blueprintHighWatermark);
@@ -95,6 +98,7 @@ export function ChecklistBuilder({ onSave, initialBlueprint, inheritedSteps = []
       TradeName: trade,
       ExpectedHours: expectedHours,
       Steps: steps.map((step) => ({ ...step, originFrequency: lockedFrequency, isInherited: false })),
+      ...(regulatoryReferences.length ? { regulatoryReferences: regulatoryReferences.map((entry) => ({ ...entry, label: entry.label.trim(), reference: entry.reference.trim() })) } : {}),
       IsActive: initialBlueprint?.IsActive ?? true,
       Version: initialBlueprint ? initialBlueprint.Version + 1 : 1,
       CreatedAt: initialBlueprint?.CreatedAt || new Date().toISOString(),
@@ -157,6 +161,8 @@ export function ChecklistBuilder({ onSave, initialBlueprint, inheritedSteps = []
             className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
         </div>
+
+        <BlueprintRegulatoryReferences value={regulatoryReferences} onChange={setRegulatoryReferences} />
 
         <div className="grid grid-cols-2 gap-4">
           <div>

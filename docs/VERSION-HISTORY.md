@@ -1714,3 +1714,14 @@ Web only; mobile stays V51 (no schema change, zero mobile files); no SQL; never 
 
 Rehearsals: R85-R88 37/37 PASS (fixtures, hand-computed), R88b live 7/7 (02-S_V1: 267 rooms, 60 junk, 62 BIM-missing vs bundled model), R89 15/15 (deterministic SVG snapshots, empty states, click->drilldown under jsdom), R90: V133 36/36, V134 20/20, V134.1 15/15, R29 21/21, R77-R79 23/23, battery 7/7 + clean, mobile vitest unchanged.
 Health + web typecheck + build-cloud PASS; CRLF intact; mobile diff empty; PLATFORM_VERSION V146.
+
+V147 Section 196 pm regulatory references and automatic equipment suspension.
+Web + shared-schema; mobile stays V51 (strip-not-reject verified against dist, zero mobile files); no SQL; never pushed.
+
+- M1: RegulatoryReferenceSchema + optional regulatoryReferences on blueprint schemas and BaseWorkRequest; copied onto generated PM WRs in pm-generation.ts; editor section BlueprintRegulatoryReferences.tsx in ChecklistBuilder; display PmRegulatoryReferences.tsx in PMWorkRequestPopup + PMDetailsPanel. No approval workflow (assessment decision).
+- M2: SUSPENDING_EQUIPMENT_STATUSES = Out Of Service, In Storage, Salvaged, Disposed Of, Sold (NOT Repair / In Engineering / In Service; legacy Decommissioned normalizes to Out Of Service). Optional equipmentSuspensions on PM_Schedule; NEW pure lib/pm-equipment-suspension.ts with applyEquipmentStatusSuspensions (trigger in EquipmentRegistry save, idempotent, Activity entries) and isOccurrenceSuspended; pm-generation excludes suspended occurrences before planOccurrences and from NextDueDate advancement; existing WRs untouched + PmSuspensionBanner in the popup; suspension chip column in PmSchedulesGrid. Resume closes the window, logs missed count, moves NextDueDate to the first tick after resume - next run creates only that occurrence, no backfill.
+- M3: mobile finding documented (strip-not-reject, verified).
+- M4: evaluatePmGate + SmartPM byte-identical, Analytics 2.0 untouched, caps hold, no SQL.
+
+Rehearsals: R91 5/5, R92 3/3, R93 4/4, R94 4/4 (full lifecycle incl. no-backfill resume), R95 5/5 (temporary statuses), R96 3/3 (ladder interplay byte-identical) = 25/25 PASS; R97: V133 36/36, V134 20/20, V134.1 15/15, R29 21/21, battery 7/7 + clean, mobile vitest identical to HEAD.
+Health + web typecheck + schema build + build-cloud PASS; CRLF intact; mobile diff empty; PLATFORM_VERSION V147.

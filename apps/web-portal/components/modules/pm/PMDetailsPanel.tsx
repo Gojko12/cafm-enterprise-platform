@@ -3,6 +3,7 @@ import type { BaseWorkRequest, Equipment, PM_ChecklistStandard } from "@cafm/sha
 import { formatDateDDMMYYYY } from "@cafm/shared-schema";
 import { WRDetailsEditor } from "@/components/modules/WRDetailsEditor";
 import { EquipmentAssociationBadges } from "../equipment/EquipmentAssociations";
+import { PmRegulatoryReferences } from "./PmRegulatoryReferences";
 
 interface Props {
   workRequest: BaseWorkRequest;
@@ -79,6 +80,8 @@ export function PMDetailsPanel({ workRequest, renderGroup, renderField, equipmen
                 {renderField("PMS ID Smart", workRequest.PMSIdSmart)}
               </>,
             )}
+            {/* V147 (Section 196): regulatory references carried by the WR (blueprint fallback). */}
+            <PmRegulatoryReferences references={workRequest.regulatoryReferences ?? blueprint?.regulatoryReferences} />
           </div>
   );
 }

@@ -102,8 +102,37 @@ export const PM_ScheduleStepSchema = z
     }
   });
 
+// V147 (Section 196): optional regulatory references on PM blueprints. Pure metadata -
+// no approval/compliance workflow; absent = valid, never blocks create/save/execute.
+export const REGULATORY_REFERENCE_KINDS = ["Regulation", "Standard", "Internal Procedure", "Other"] as const;
+export const RegulatoryReferenceSchema = z.object({
+  id: z.string().min(1),
+  kind: z.enum(REGULATORY_REFERENCE_KINDS),
+  label: z.string().min(1),
+  reference: z.string().min(1),
+  url: z.string().url().optional(),
+});
+export type RegulatoryReference = z.infer<typeof RegulatoryReferenceSchema>;
+
+// V147 (Section 196): per-equipment PM suspension windows on a schedule, written when an
+// equipment Status changes (see apps/web-portal/lib/pm-equipment-suspension.ts). An entry
+// without resumedAt is an OPEN window; the generation guard excludes occurrences inside it.
+export const EquipmentSuspensionSchema = z.object({
+  equipmentCode: z.string().min(1),
+  status: z.string().min(1),
+  reason: z.string().optional(),
+  suspendedAt: z.iso.datetime(),
+  suspendedBy: z.string().min(1),
+  suspendedByName: z.string().min(1),
+  resumedAt: z.iso.datetime().optional(),
+  resumedBy: z.string().optional(),
+  resumeNote: z.string().optional(),
+});
+export type EquipmentSuspension = z.infer<typeof EquipmentSuspensionSchema>;
+
 export const PM_LegacyChecklistStandardSchema = z.object({
   ...PMSuppressionFields,
+  regulatoryReferences: z.array(RegulatoryReferenceSchema).optional(),
   blueprintMode: z.enum(["family_ladder", "standalone"]).optional(),
   familyId: z.string().min(1).optional(),
   familyName: z.string().min(1).optional(),
@@ -193,6 +222,8 @@ export const PM_LegacyScheduleSchema = z
     requirementIds: z.array(z.string().min(1)).optional(),
     coordinationLeadDays: z.number().int().nonnegative().optional(),
     impactSummary: z.string().optional(),
+    // V147 (Section 196): optional per-equipment suspension windows (strip-safe for old bundles).
+    equipmentSuspensions: z.array(EquipmentSuspensionSchema).optional(),
     IsActive: z.boolean().default(true),
     CreatedBy: z.string().min(1),
     CreatedAt: z.string().min(1).optional(),
