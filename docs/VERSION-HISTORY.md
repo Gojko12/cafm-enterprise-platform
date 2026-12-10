@@ -1736,3 +1736,15 @@ Web + shared-schema; mobile stays V51 (strip-not-reject verified against dist fo
 
 Rehearsals: R98 5/5, R99 5/5, R100 8/8, R101 6/6, R102 4/4, R103 3/3 = 35/35 PASS; R104: V133 36/36, V134 20/20, V134.1 15/15, R29 21/21, V147 R91-R96 25/25, battery 7/7 + clean, mobile vitest identical to HEAD.
 Health + web typecheck + schema build + build-cloud PASS; CRLF intact; mobile diff empty; PLATFORM_VERSION V148.
+
+V151 Section 198 unified fj sla engine mobile parity and server validation.
+Web + shared-schema + mobile V52 + new repo script; no SQL; never pushed.
+
+- M1: SLA engine physically moved to packages/shared-schema/src/fj-sla.ts (+ pure getSiteSlaConfigFromState), exported from the shared index; web lib/fj-sla.ts is a pure re-export facade; fj-satisfaction delegates. R105 byte-parity 9/9 + facade 9/9.
+- M2: mobile V52 computes SLA offline at FJ creation (both creation sites) via NEW lib/fj-sla-mobile.ts + shared engine + synced siteContext.siteSlaConfig (fallback defaultSiteSlaConfig); populates the exact web field list (SlaTargetLabel/SlaStartAt/SlaDueAt/SlaMarginAt/DueDate/MarginDate/Urgency/UrgencyCode NORMAL/JobID). Queue format unchanged; IndexedDB unchanged; sw cache cafm-mobile-v52; MOBILE_APP_VERSION V52. R106 web/mobile equivalence 4/4.
+- M4: NEW lib/server/fj-sla-guard.ts wired with one line in route.ts: fills ONLY null SLA fields on arriving FJs (never terminal 27/100/Cancelled), trusts present values (manual sacred), shape-validates with named [cafm-fj-sla] log line, never blocks; offset-aware (accepts +01:00/+02:00 match, fills with month-implied offset; machine-offset compensated - TZ-independent, R108 7/7 x2 TZ + live 9/9).
+- M5: NEW scripts/cafm-fj-sla-backfill.cjs report/apply (read-only report with origin-evidence groups + plan JSON; apply = timestamped local backup + normal revision-checked POST, retry-on-409 max 3, no forceReset, nulls-only, idempotent). R109 8/8 x3 TZ + live report/apply/409.
+- M6: zero analytics redesign; mobile FJs now counted in the V146 SLA tab (5/5 check).
+
+Rehearsals: R105 9/9+9/9, R106 4/4, R107+R108 live 9/9, R108-unit 7/7 x2 TZ, R109 8/8 x3 TZ + live, M6 5/5; R110: V133 36/36, V134 20/20, V134.1 15/15, R29 21/21, V147 25/25, V148 35/35, battery A-E + clean, mobile vitest 33/75 identical to HEAD baseline.
+Health + web/mobile/schema typecheck + build-cloud PASS; CRLF intact; no SQL; PLATFORM_VERSION V151.

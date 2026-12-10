@@ -1,1 +1,1 @@
-export const MOBILE_APP_VERSION = 'V51';
+export const MOBILE_APP_VERSION = 'V52';

@@ -31,8 +31,10 @@ import {
   evaluatePmGate,
   CLASSICAL_TRADES,
   allocateWorkRequestId,
+  SiteSlaConfigSchema,
 } from "@cafm/shared-schema";
-import type { LocationFreeze, UserAccessProfile, TechnicianFieldUpdate, SiteStakeholderTeam, SiteCoordinationRequirement, PmCoordinationRecord, PM_Schedule } from "@cafm/shared-schema";
+import type { LocationFreeze, UserAccessProfile, TechnicianFieldUpdate, SiteStakeholderTeam, SiteCoordinationRequirement, PmCoordinationRecord, PM_Schedule, SiteSlaConfig } from "@cafm/shared-schema";
+import { mobileFjSlaFields } from "./lib/fj-sla-mobile";
 import { z } from "zod";
 import { applyFilters, extractPctKey, matchesAgenda, useFilterStore } from "./lib/store";
 import { classifyEquipmentWRs } from "./lib/equipment-wrs";
@@ -61,6 +63,8 @@ const siteContextSchema = z.object({
   stakeholderTeams: z.array(SiteStakeholderTeamSchema).default([]),
   coordinationRequirements: z.array(SiteCoordinationRequirementSchema).default([]),
   pmCoordination: z.array(PmCoordinationRecordSchema).default([]),
+  // V151 (Section 198): the synced site SLA config rides the site context so FJ creation can compute SLA offline.
+  siteSlaConfig: SiteSlaConfigSchema.optional(),
 });
 type Technician = z.infer<typeof siteContextSchema>["craftspeople"][number];
 const normalizePerson = (name: string) => name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().replace(/\s+/g, " ").toLowerCase();
@@ -98,6 +102,7 @@ export default function App() {
   const [activeSiteId, setActiveSiteId] = useState<SiteId>("02-ESOC");
   const [currentTechnicianId, setCurrentTechnicianId] = useState<string>("");
   const [technicians, setTechnicians] = useState<z.infer<typeof siteContextSchema>["craftspeople"]>([]);
+  const [siteSlaConfig, setSiteSlaConfig] = useState<SiteSlaConfig | undefined>(undefined);
   const [freezes, setFreezes] = useState<LocationFreeze[]>([]);
   const [coordination, setCoordination] = useState<{ teams: SiteStakeholderTeam[]; requirements: SiteCoordinationRequirement[]; records: PmCoordinationRecord[]; schedules: PM_Schedule[] }>({ teams: [], requirements: [], records: [], schedules: [] });
   const pmGate = useCallback((wr: BaseWorkRequest) => {
@@ -227,6 +232,7 @@ export default function App() {
       setTimerStorageError(error instanceof Error ? error.message : "Could not restore active timer state.");
     }
     const siteContext = context ? siteContextSchema.parse(JSON.parse(context.value)) : { craftspeople: [], locationFreezes: [], userAccessProfiles: [], stakeholderTeams: [], coordinationRequirements: [], pmCoordination: [] };
+    setSiteSlaConfig(siteContext.siteSlaConfig);
     setCoordination({ teams: siteContext.stakeholderTeams.filter((item) => item.siteId === activeSiteId), requirements: siteContext.coordinationRequirements.filter((item) => item.siteId === activeSiteId), records: siteContext.pmCoordination.filter((item) => item.siteId === activeSiteId), schedules: storedSchedules.filter((item) => item.SiteId === activeSiteId) });
     const people = siteContext.craftspeople.filter((item) => item.SiteId === activeSiteId);
     setTechnicians(people);
@@ -428,6 +434,8 @@ export default function App() {
       EquipmentCodes: [job.equipmentCode],
       // V140 (Section 189): trade chosen in the create form (CLASSICAL_TRADES).
       TradeId: job.tradeId, TradeName: job.tradeName ?? job.tradeId,
+      // V151 (Section 198): same shared SLA engine as the web (shared-schema), offline-safe via the synced site config.
+      ...mobileFjSlaFields(siteSlaConfig, activeSiteId, job.tradeName ?? job.tradeId ?? "Electrical", now),
       TotalTimeMinutes: 0,
       CreatedDate: now.slice(0, 10),
       WorkRequestStatus: issued.WorkRequestStatus,
@@ -542,7 +550,7 @@ export default function App() {
     const now = new Date().toISOString();
     if (!engine) throw new Error("Offline storage is not ready.");
     if (savingWR.current) throw new Error("Another save is in progress. Try again.");
-    const request: BaseWorkRequest = { WR_ID: allocateWorkRequestId(siteWRs, { deleted: getSyncedDeletedWrIds() }), WR_Type: "FJ", ...issued, Description: followUpDescription.trim(), SiteId: selectedWR.SiteId, bl_id: selectedWR.bl_id, LevelName: selectedWR.LevelName, RoomCode: selectedWR.RoomCode, ProblemLocation: selectedWR.ProblemLocation, EquipmentCodes: [...selectedWR.EquipmentCodes], TradeId: selectedWR.TradeId, TradeName: selectedWR.TradeName, ParentWR_ID: selectedWR.WR_ID, OriginatingWR_ID: selectedWR.WR_ID, ...(selectedWR.WR_Type === "PM" ? { ParentPM_WR_ID: selectedWR.WR_ID, sourcePmWrId: selectedWR.WR_ID } : {}), ...(selectedWR.WR_Type === "FJ" ? { OriginatingFJ_WR_ID: selectedWR.WR_ID } : {}), originatingChecklistStepId: followUpStep?.id, originatingChecklistStepLabel: followUpStep?.label, UpdatedAt: now, updatedAt: now, CreatedDate: now.slice(0, 10), CreatedBy: technicianName, AssignedCraftpersonIds: [currentTechnicianId], AssignedUserIds: [currentTechnicianId], TotalTimeMinutes: 0, IsFrozen: false, StartDateTBD: false, RequiresSAT: false, RequiresDrawingUpdate: false, RequiresInventoryUpdate: false, AcceptanceGates: [], Activity: [{ id: crypto.randomUUID(), kind: "log", actorId: currentTechnicianId, actorName: technicianName, actorRole: "MobileTechnician", createdAt: now, text: `Created follow-up for ${selectedWR.WR_ID}${followUpStep ? `, step ${followUpStep.label}` : ""}.` }] };
+    const request: BaseWorkRequest = { WR_ID: allocateWorkRequestId(siteWRs, { deleted: getSyncedDeletedWrIds() }), WR_Type: "FJ", ...issued, Description: followUpDescription.trim(), SiteId: selectedWR.SiteId, bl_id: selectedWR.bl_id, LevelName: selectedWR.LevelName, RoomCode: selectedWR.RoomCode, ProblemLocation: selectedWR.ProblemLocation, EquipmentCodes: [...selectedWR.EquipmentCodes], TradeId: selectedWR.TradeId, TradeName: selectedWR.TradeName, ...mobileFjSlaFields(siteSlaConfig, selectedWR.SiteId, selectedWR.TradeName ?? selectedWR.TradeId ?? "Electrical", now), JobID: `JOB-${Date.now()}`, ParentWR_ID: selectedWR.WR_ID, OriginatingWR_ID: selectedWR.WR_ID, ...(selectedWR.WR_Type === "PM" ? { ParentPM_WR_ID: selectedWR.WR_ID, sourcePmWrId: selectedWR.WR_ID } : {}), ...(selectedWR.WR_Type === "FJ" ? { OriginatingFJ_WR_ID: selectedWR.WR_ID } : {}), originatingChecklistStepId: followUpStep?.id, originatingChecklistStepLabel: followUpStep?.label, UpdatedAt: now, updatedAt: now, CreatedDate: now.slice(0, 10), CreatedBy: technicianName, AssignedCraftpersonIds: [currentTechnicianId], AssignedUserIds: [currentTechnicianId], TotalTimeMinutes: 0, IsFrozen: false, StartDateTBD: false, RequiresSAT: false, RequiresDrawingUpdate: false, RequiresInventoryUpdate: false, AcceptanceGates: [], Activity: [{ id: crypto.randomUUID(), kind: "log", actorId: currentTechnicianId, actorName: technicianName, actorRole: "MobileTechnician", createdAt: now, text: `Created follow-up for ${selectedWR.WR_ID}${followUpStep ? `, step ${followUpStep.label}` : ""}.` }] };
     savingWR.current = true;
     try {
       const current = await engine.getWorkRequest(selectedWR.WR_ID);

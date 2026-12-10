@@ -10,7 +10,7 @@ import { fetchRevisionRows, getCachedDatabase, invalidateStateCache, noteSiteSav
 // V134 (Section 183): field-level WR patches; whole-record (mobile) deltas translated to patches.
 import { applyDeltaPatches, type PatchDelta } from "@/lib/wr-patches";
 import { conflictLogLine, requestSource, saveLogLine } from "@/lib/server/save-log";
-import { createPhaseTracker, saveRejectionOf, withSiteSaveQueue } from "@/lib/server/save-guard";
+import { createPhaseTracker, saveRejectionOf, withSiteSaveQueue } from "@/lib/server/save-guard"; import { applyFjSlaGuard } from "@/lib/server/fj-sla-guard";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 // Bypass Next's optimized barrel cache, which can retain an outdated export table.
@@ -564,7 +564,7 @@ export async function POST(request: Request) {
         old.ChecklistCode === bp.ChecklistCode && old.SiteId === bp.SiteId && old.frequencyCode !== bp.frequencyCode));
       if (changed) return reply(request, { error: `Blueprint ${changed.ChecklistCode} has a locked frequency. Create a new blueprint instead.` }, 400);
     }
-    const merged = forceReset || !current ? parsed.data.state : mergeNewerWorkRequests(current.state, parsed.data.state);
+    const merged = applyFjSlaGuard(forceReset || !current ? parsed.data.state : mergeNewerWorkRequests(current.state, parsed.data.state), site, request); // V151 (Sec 198): FJ SLA guard, fill-only, never blocks; logic in lib/server/fj-sla-guard.ts
     // V104 (Section 154): the write actor is resolved server-side through the auth adapter; unverified actors are logged until CAFM_STRICT_ACTOR=1 rejects them.
     if (actor.rejection) return reply(request, { error: actor.rejection, details: { site, actorId: actor.actorId } }, 403);
     const { actorId, globalActor } = actor;

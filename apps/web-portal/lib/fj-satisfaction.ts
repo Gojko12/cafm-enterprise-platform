@@ -1,5 +1,5 @@
 import type { BaseWorkRequest, SatisfactionFollowUpStatus, SatisfactionSurveyRecord, SiteSlaConfig } from "@cafm/shared-schema";
-import { defaultSiteSlaConfig } from "@cafm/shared-schema";
+import { getSiteSlaConfigFromState } from "@cafm/shared-schema";
 import type { DemoData } from "./cafm-data";
 import { toLocalIso } from "./fj-sla";
 
@@ -8,9 +8,11 @@ export const SEEDED_DISSATISFACTION_RECIPIENTS = {
   byTrade: { Electrical: ["lukas.weber@esa.example"], Mechanical: ["claudia.fischer@esa.example"] } as Record<string, string[]>,
 };
 
+// V151 (Section 198): the lookup itself is the shared pure getSiteSlaConfigFromState;
+// the web-only dissatisfaction-recipient seeding stays on this side of the facade.
 export function getSiteSlaConfig(data: Pick<DemoData, "siteSlaConfig">, siteId: string): SiteSlaConfig {
   if (data.siteSlaConfig) return data.siteSlaConfig;
-  const config = defaultSiteSlaConfig(siteId);
+  const config = getSiteSlaConfigFromState(data, siteId);
   return { ...config, dissatisfactionRecipients: { allTrades: [...SEEDED_DISSATISFACTION_RECIPIENTS.allTrades], byTrade: { ...SEEDED_DISSATISFACTION_RECIPIENTS.byTrade } } };
 }
 

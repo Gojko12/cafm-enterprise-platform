@@ -3865,3 +3865,94 @@ schema build + build-cloud PASS, CRLF intact on every touched file, no SQL.
 
 Verification: PLATFORM_VERSION V148, MOBILE_APP_VERSION still V51, mobile diff empty.
 No SQL, NEVER pushed.
+
+## Section 198: Unified FJ SLA engine, mobile parity and server validation (V151, mobile V52)
+
+CONTEXT (Assessment 03 roadmap, locked): V151 = item 1 - ONE authoritative SLA calculation for
+every Fast Job origin (web, mobile, server fill, backfill). V152 = external-area FJs + duplicate
+detection, V153 = hold reasons + cancellation reason, V154 = server-side transition governance,
+V155 = dissatisfaction UI + Helpdesk self-service. Explicitly excluded (NOT built): automatic SLA
+escalation, self-service status tracking, problem-type taxonomy, criticality-based SLA, email
+notifications, FJ archives, bulk completion, multi-trade FJs. NO SQL. Never pushed.
+
+DESIGN DECISIONS (locked):
+- ONE ENGINE, physically moved to packages/shared-schema/src/fj-sla.ts (computeFjSla,
+  slaStoredDate, findSlaRule, describeRule, isHoliday/isWeekend/isBusinessDay,
+  nextBusinessMorning, toLocalIso, WEEKEND_HOLIDAY_WARNING, SlaComputation) plus the pure
+  getSiteSlaConfigFromState(state, siteId) (synced siteSlaConfig, else defaultSiteSlaConfig).
+  apps/web-portal/lib/fj-sla.ts is now a pure re-export facade (module-map rule) - every existing
+  web import (fj-factory, FastJobModal, fj-satisfaction, people-seed) works untouched and is
+  byte-identical (R105: 9/9 deterministic fixtures identical pre-move vs shared engine AND vs
+  the facade; the invalid-date fixture falls back to new Date() by design).
+- The engine clock is MACHINE-LOCAL (getHours()). Server (Render) runs UTC, so any server-side
+  use compensates: computeAtOffset shifts the input by (siteOffset - machineOffset) so the
+  engine's local getters always see the SITE wall clock. Verified identical fills under
+  TZ=Europe/Ljubljana, TZ=UTC and TZ=America/New_York (R108-unit 7/7 x2 TZ, R109 FILLHASH
+  identical x3 TZ).
+- Server TRUSTS present SLA values (manual adjustments are sacred) and only FILLs missing/null
+  ones; invalid shapes are logged with a named [cafm-fj-sla] line, never block sync.
+- Mobile urgency stays NORMAL (no urgency picker; same default as the web form). Trade comes
+  from the V140 mobile trade selector. Queue format UNCHANGED (fields ride inside the WR
+  record; verified no strip through BaseWorkRequestSchema).
+
+MISSIONS:
+- M1 engine move: packages/shared-schema/src/fj-sla.ts (moved verbatim, imports -> ./sla.js),
+  exported from the shared index; web lib/fj-sla.ts = pure re-export facade; web
+  lib/fj-satisfaction.ts getSiteSlaConfig delegates to the shared getSiteSlaConfigFromState and
+  keeps the web-only dissatisfaction-recipient seeding on fallback (behavior unchanged).
+- M2 mobile V52 SLA parity: NEW apps/mobile-app/src/lib/fj-sla-mobile.ts mobileFjSlaFields()
+  computes SLA offline via the shared engine + the site config from the locally synced
+  siteContext (portal-sync now includes siteSlaConfig in the siteContext blob, same line, no
+  growth; fallback defaultSiteSlaConfig when nothing synced yet). Both FJ creation sites in
+  App.tsx (handleCreateMobileFJ + follow-up FJ) populate exactly the web field list:
+  SlaTargetLabel, SlaStartAt, SlaDueAt, SlaMarginAt, DueDate, MarginDate, Urgency, UrgencyCode
+  (NORMAL), JobID ('JOB-<stamp>'). Mobile has no intake-channel concept - IntakeChannel stays
+  web-only. Release: MOBILE_APP_VERSION 'V52', sw cache 'cafm-mobile-v52' (source AND built
+  public/mobile/sw.js), IndexedDB unchanged (cafm-mobile-app-db v1, 12 stores, queue format
+  frozen since V50/V51).
+- M3 web parity acceptance (R106): same trade/urgency/reference time through buildFastJobWR
+  and the mobile path produce equivalent SlaStartAt/SlaDueAt/SlaMarginAt/DueDate/MarginDate -
+  4/4 PASS (business day, weekend deferral, pre-holiday, 24x7-vs-business rules).
+- M4 server guard: NEW apps/web-portal/lib/server/fj-sla-guard.ts, wired with ONE line in
+  route.ts (applyFjSlaGuard wraps the merged state; route stays at its cap). For every FJ
+  arriving: fills ONLY null SLA fields (recomputed from CreatedDate/trade/urgency + the site
+  config in the saved state); terminal (Percentage 27/100) and Cancelled FJs are never filled;
+  present values are never overwritten, only shape-validated (SlaStartAt <= SlaDueAt <=
+  SlaMarginAt + slaStoredDate consistency) with a named [cafm-fj-sla] warn line; never blocks.
+  Creation instant: UpdatedAt's time-of-day is trusted only when its date matches CreatedDate
+  (the delta path re-stamps UpdatedAt to receive time), else CreatedDate T12:00.
+  TIMEZONE: server recompute computes with BOTH +01:00 and +02:00 (Slovenia DST) and accepts a
+  match with either for validation; fills use the offset implied by the CreatedDate month (EU
+  DST rule). KNOWN LIMITATION: the month rule can be off by a few days in the DST switch weeks;
+  client-created values are trusted as-is, so this only affects server-side fills.
+- M5 backfill: NEW scripts/cafm-fj-sla-backfill.cjs (backup-state.cjs/cafm-battery.mjs
+  pattern). report = read-only GET, counts non-terminal FJs (Percentage !== 27 && !== 100,
+  not Cancelled) with null SLA grouped by origin evidence (JobID / OriginatingWR_ID / other),
+  writes plan JSON + prints before-stats. apply = own timestamped local backup under
+  cafm-state-backups/, then ONE normal revision-checked delta POST (retry-on-409 max 3 on a
+  fresh re-read, NO forceReset), filling ONLY null fields; manual non-null never touched;
+  terminal/cancelled never touched; idempotent. Fill math imports the shared engine from
+  packages/shared-schema/dist and compensates the machine offset (TZ-independent, R109).
+- M6 analytics honesty: ZERO analytics redesign. The V146 SLA tab counts mobile-created FJs
+  simply because the fields now exist (M6 rehearsal 5/5: mobile FJ appears in
+  slaKpis/currentOverdue with correct due/margin).
+
+REHEARSALS (all PASS): R105 engine-move parity 9/9 + facade 9/9; R106 web/mobile equivalence
+4/4; R107 offline mobile FJ survives schema parse + push, server does not overwrite client SLA,
+manual adjustment sacred (live 9/9 incl. R108); R108 server fill exactly-once/idempotent,
+invalid shape named-logged + never blocks (live 9/9 + unit 7/7 under 2 TZs); R109 backfill
+offline mixed fixture 8/8 under 3 TZs (identical FILLHASH), live report counts + apply
+idempotent (0 remaining) + 409 retry path verified; R110: V133 36/36, V134 20/20, V134.1 15/15,
+R29 21/21, V147 R91-R96 25/25, V148 R98-R103 35/35, battery A-E + clean PASS, mobile vitest
+33 failed / 75 passed = byte-identical pre-existing baseline, check-code-health + web/mobile/
+schema typecheck + build-cloud PASS, CRLF intact, no SQL.
+
+WHAT MUST NOT CHANGE (held): web SLA results byte-parity, evaluatePmGate, SmartPM, V132-V148
+semantics, 409->null revision semantics, sync-log upsert rules, IndexedDB format, no new state
+collections, no email/escalation features. Render/Supabase unaffected (no SQL).
+
+DEPLOY (Gregor, after push): git push -> Render -> Ctrl+F5 -> sidebar 'V151' -> phone PWA
+reopen -> 'CAFM Mobile - V52'. Live checks: (1) offline FJ on the phone, Sync Now, open on web:
+SLA target/due/margin populated + appears in SLA analytics; (2) equivalent web FJ side-by-side;
+(3) node scripts/cafm-fj-sla-backfill.cjs report (CAFM_SYNC_TOKEN in env), read counts, then
+apply --yes if they look right; (4) old manually adjusted FJs unchanged.
