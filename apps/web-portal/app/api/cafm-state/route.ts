@@ -8,7 +8,7 @@ import { saveSitePartial } from "@/lib/server/partial-save";
 // V133 (Section 182): read-side cache (keyed by revision signature) + one-line-per-write [cafm-save]/[cafm-save-conflict] loggers.
 import { fetchRevisionRows, getCachedDatabase, invalidateStateCache, noteSiteSaved, setCachedDatabase, signatureOf, type RevisionRow } from "@/lib/server/state-cache";
 // V134 (Section 183): field-level WR patches; whole-record (mobile) deltas translated to patches.
-import { applyDeltaPatches, type PatchDelta } from "@/lib/wr-patches";
+import { applyDeltaPatches, type PatchDelta } from "@/lib/wr-patches"; import { PmAutoGenerationSettingsSchema } from "@/lib/pm-auto-generation";
 import { conflictLogLine, requestSource, saveLogLine } from "@/lib/server/save-log";
 import { createPhaseTracker, saveRejectionOf, withSiteSaveQueue } from "@/lib/server/save-guard"; import { applyFjSlaGuard } from "@/lib/server/fj-sla-guard";
 import { NextResponse } from "next/server";
@@ -218,7 +218,7 @@ const stateSchema = z.object({
   ljStageMatrix: z.record(z.string().regex(/^\d{1,3}:[A-Z_]+$/), z.enum(["act", "notify", "none", "P", "O"])).optional(),
   featurePermissionOverrides: z.record(z.string().regex(/^[A-Za-z_]+\|[A-Za-z]+\.[A-Za-z]+$/), z.boolean()).optional(),
   featureMatrixVersion: z.number().int().nonnegative().optional(),
-  siteSlaConfig: SiteSlaConfigSchema.optional(),
+  siteSlaConfig: SiteSlaConfigSchema.optional(), pmAutoGeneration: PmAutoGenerationSettingsSchema.optional(), // V153 (Sec 202): optional per-site unattended PM generation settings
   cifmPeople: z.array(CifmPersonSchema).optional(),
   onboardingRequests: z.array(OnboardingRequestSchema).optional(),
   fjNotifications: z.array(z.object({

@@ -11,6 +11,7 @@ import { reconcileOpenPMs, resolveBlueprintSchedule } from "@/lib/pm-suppression
 import { shiftPmSchedule } from "@/lib/pm-schedule-shift";
 import { pmPlanTargets } from "@/lib/pm-plan-targets";
 import { generatePMWorkRequests } from "@/lib/pm-generation";
+import { planAutoPmGeneration, type PmAutoGenerationSettings } from "@/lib/pm-auto-generation";
 import { ChecklistBuilder } from "@/components/modules/ChecklistBuilder";
 import { SuppressionLog } from "@/components/modules/SuppressionWorkspace";
 import { FrequencyPill } from "@/components/common/PmFrequency";
@@ -133,6 +134,18 @@ function SmartPMWorkspace({ site, actor }: { site: DemoData["sites"][number]; ac
     const byId = new Map(result.schedules.map((item) => [item.ScheduleId, item]));
     await persist({ ...data, workRequests: result.workRequests, suppressedPmOccurrences: result.suppressedPmOccurrences, schedules: data.schedules.map((item) => byId.get(item.ScheduleId) ?? item) }, `Generated ${result.generated} WR(s); skipped ${result.skipped} duplicates.`);
   });
+  // V153 (Section 202): automatic unattended generation panel state. Client-side admin gate
+  // only (same pattern as /sla-settings) until the V180 server-permission round.
+  const autoSettings = data.pmAutoGeneration;
+  const canAutoEdit = !!(profile?.isSuperAdmin || profile?.isSiteAdmin);
+  const autoPlan = autoSettings?.enabled
+    ? planAutoPmGeneration({ data, siteId: site, today: new Date().toISOString().slice(0, 10), now: new Date(), actor: { id: actor, name: actor, role: profile?.primaryRole ?? "TeamLeader" } })
+    : undefined;
+  const saveAuto = (enabled: boolean, horizonDays: number) => run(async () => {
+    if (!canAutoEdit) throw new Error("Only SuperAdmin / SiteAdministrator can change automatic generation.");
+    const next: PmAutoGenerationSettings = { enabled, horizonDays, lastRunDate: autoSettings?.lastRunDate, lastResult: autoSettings?.lastResult };
+    await persist({ ...data, pmAutoGeneration: next }, "Automatic generation settings saved.");
+  });
   const currentWr = data.workRequests.find((wr) => wr.SiteId === site && wr.WR_ID === open);
   const matching = (value: string) => value.toLowerCase().includes(query.trim().toLowerCase());
   const showBlueprint = (bp: PM_ChecklistStandard) => { setSelectedBlueprint(bp.ChecklistCode); setCreating(undefined); };
@@ -164,6 +177,21 @@ function SmartPMWorkspace({ site, actor }: { site: DemoData["sites"][number]; ac
     {tab === 1 && <PmTargetPlans targets={targets} orders={orders} blueprints={blueprints} requests={data.workRequests} selected={selectedTarget} onSelect={setSelectedTarget} onAssign={(id) => openAssign([], id)} onRemove={remove} onShift={shift} busy={busy} canEdit={canAssign} error={error} />}
     {tab === 2 && <PmSchedulesGrid orders={orders} blueprints={blueprints} data={data} selected={selectedOrders} onSelect={setSelectedOrders} onOpen={(order) => { setSelectedTarget(pmTargetKey(order)); setTab(1); }} />}
     {tab === 3 && <section className="space-y-4"><div className="flex flex-wrap items-end gap-3 rounded-xl border p-4"><label>Generation mode<select className={`ml-2 ${field}`} value={mode} onChange={(e) => setMode(e.target.value as typeof mode)}><option value="horizon">All orders within horizon</option><option value="selected">Selected orders ({selectedOrders.length})</option><option value="single">Single selected order</option></select></label><label>Horizon days<input className={`${field} ml-2 w-24`} type="number" min={1} max={365} value={horizon} onChange={(e) => setHorizon(Number(e.target.value))} /></label><button className={button} disabled={busy || !permissions?.canGeneratePM_WR} onClick={() => void generate()}>Generate PM WRs</button><button disabled={busy || !permissions?.canGeneratePM_WR} className={button} onClick={() => void reconcile()}>⚡ Reconcile &amp; Suppress Overlapping Open PMs</button></div>
+      {/* V153 (Section 202): automatic unattended generation - piggyback triggers only, pre-flight gated by the V152 detectors */}
+      <div className="space-y-2 rounded-xl border p-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" disabled={!canAutoEdit} checked={!!autoSettings?.enabled} onChange={(e) => void saveAuto(e.target.checked, autoSettings?.horizonDays ?? horizon)} /> Automatic generation (runs once per UTC day in a privileged session)</label>
+          <label className="text-sm">Horizon days<input className={`${field} ml-2 w-24`} type="number" min={1} max={365} disabled={!canAutoEdit} value={autoSettings?.horizonDays ?? horizon} onChange={(e) => void saveAuto(!!autoSettings?.enabled, Number(e.target.value))} /></label>
+        </div>
+        <p className="text-xs text-gray-600">
+          {!autoSettings?.enabled && "Off. Enable to let privileged sessions generate horizon WRs automatically (once per UTC day, only when the site passes the PMS integrity pre-flight)."}
+          {autoSettings?.enabled && autoPlan?.kind === "blocked" && <span className="text-amber-800">Blocked: {autoPlan.reason} <a className="text-blue-700 underline" href="/analytics">Data Quality tab</a></span>}
+          {autoSettings?.enabled && autoPlan?.kind === "already-ran" && autoSettings.lastResult && `Ran ${autoSettings.lastRunDate}: generated ${autoSettings.lastResult.generated}, skipped ${autoSettings.lastResult.skipped} duplicates.`}
+          {autoSettings?.enabled && autoPlan?.kind === "ready" && `Due: will generate on the next privileged sync (horizon ${autoSettings.horizonDays} days).`}
+          {autoSettings?.enabled && autoSettings.lastResult && autoPlan?.kind !== "already-ran" && `Last run ${autoSettings.lastResult.date}: generated ${autoSettings.lastResult.generated}, skipped ${autoSettings.lastResult.skipped}.`}
+          {!canAutoEdit && <span className="block text-amber-800">🔒 Read-only. Only SuperAdmin / SiteAdministrator can change automatic generation.</span>}
+        </p>
+      </div>
       <SuppressionLog entries={(data.suppressedPmOccurrences ?? []).filter((entry) => entry.siteId === site && orders.some((order) => order.ScheduleId === entry.suppressedPmsId))} onOpen={setOpen} />
       <BlueprintChangeHistory entries={audits} /><ChecklistChangeHistory requests={data.workRequests.filter((wr) => wr.SiteId === site && permittedTrade(wr.TradeId ?? ""))} />
     </section>}

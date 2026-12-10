@@ -4023,3 +4023,80 @@ ACCEPTANCE: four PMS integrity groups live in Data Quality with record links, ob
 reusing V147/V148 machinery, existing groups untouched, no false positives on legitimately
 suspended/occupied occurrences. Schema changes: NONE. ESA POC implications: the Data Quality tab
 now surfaces PMS integrity per site as the pre-flight signal V150 will enforce.
+
+## Section 202: Automatic unattended PM generation (V153, mobile V52 unchanged)
+
+CONTEXT (Assessment 02; brief C:\Projects\cafm-code-handover-v153-auto-pm-generation.md, base
+dc83b92 = V152, so this lands as V153 / Section 202 with no renumbering). Web-only; mobile diff
+empty; NO SQL; no new scripts/ files; not pushed. Design (locked): INFRASTRUCTURE-INDEPENDENT -
+no Render cron, no pg_cron, no daemon, no service-worker timer, no setInterval. The only triggers
+are (a) piggybacking on store data arriving/changing in a privileged browser session and (b) the
+existing manual button. Pre-flight reuses the V152 detectors: unattended generation NEVER runs
+against a site failing cancelledPmOccupation or invalidPmsReferences (manual stays allowed - the
+human knowingly overrides).
+
+MISSION 1 - planner: NEW lib/pm-auto-generation.ts (pure):
+- PmAutoGenerationSettingsSchema / PmAutoGenerationSettings { enabled, horizonDays (1..365,
+  matching the generatePMWorkRequests horizon limit), lastRunDate?, lastResult? }; DemoData gains
+  optional pmAutoGeneration (cafm-data.ts) and the server stateSchema declares it (route.ts, one
+  appended field on the siteSlaConfig line - route stays at 664 lines) so saves don't strip it
+  (live round-trip verified); absent = disabled; zod strip-safe for old mobile bundles.
+- AutoGenerationPlan = disabled | already-ran | blocked{reason} | ready{next}.
+- planAutoPmGeneration({ data, siteId, today, now, actor }): disabled when settings
+  absent/off; already-ran when lastRunDate === today (UTC date); pre-flight via pmIntegrityGroups
+  (IMPORTED from ../analytics/pm-integrity, never forked) - cancelledPmOccupation or
+  invalidPmsReferences with any item -> blocked naming group(s)+count(s), NEVER returns next and
+  NEVER stamps; generation via generatePMWorkRequests (WRAPPED, never modified) mode "horizon"
+  over ALL active schedules of the site (no trade filter - unattended has no user trade context;
+  difference vs the manual page's order list, which also filters by blueprint/trade/target
+  validity, is noted in the report), wrapped in try/catch -> blocked with the error message,
+  nothing escapes; ready builds next exactly like the manual persist (workRequests,
+  suppressedPmOccurrences, schedules merged by ScheduleId, rephasePmAssignments +
+  validateBlueprintFamilies from ./pm-orders) then stamps lastRunDate=today and
+  lastResult{date, generated, skipped}. A 0-WR run still stamps (prevents per-request rescans;
+  the stamp produces no change-log entries - pmAutoGeneration is not a change-log type).
+- canAutoGenerate(permissions) + runAutoGenerationOnce({...commit}): the piggyback runner - gates
+  on canGeneratePM_WR, plans, and on ready performs exactly ONE commitSnapshot-style save; any
+  commit failure is swallowed WITHOUT stamping and the next piggyback retries. Multi-user race
+  safe by design: duplicate-skip via PM_CycleKey, or the loser abandons unstamped on the
+  revision race.
+
+MISSION 2 - agent: NEW components/modules/PmAutoGenerationAgent.tsx (client, renders null),
+mounted in lib/hooks/useApp.tsx inside CafmStoreProvider next to ScopedAppProvider (+2 lines,
+useApp 89->91). useEffect on data/site changes: skips when data not ready or the user lacks
+canGeneratePM_WR (silent, no stamp); otherwise runAutoGenerationOnce with commitSnapshot
+{ optimistic: true }. Loop safety: the stamp changes data -> effect re-runs -> already-ran.
+No intervals, no setTimeout chains.
+
+MISSION 3 - settings UI: Smart PM tab 3 gained a compact "Automatic generation" panel (enabled
+toggle + horizon days + status line), editable only by SuperAdmin/SiteAdministrator - the same
+client-side gate pattern as /sla-settings (stays client-side until the V180 server-permission
+round, noted here). Status shows lastRunDate/lastResult, a live-computed blocked reason with a
+link to /analytics (Data Quality tab, where the V152 site-level groups live), or "due". Saving
+rides the existing persist() path (normal store save, change log untouched). Per-site via the
+active site's DemoData.
+
+MISSION 4 - manual generation byte-identical: Generate button, mode/horizon controls and
+Reconcile & Suppress untouched.
+
+REHEARSALS (all PASS, R116-R124 24/24): throttle/UTC-rollover/loop-safety/disabled (R116);
+pre-flight cancelled occupation blocked with named group + no stamp + replacement-not-blocked
+(R117); dangling blueprint blocked (R118); generation throw caught -> blocked, nothing escapes +
+meter-based fixture never crashes the planner (R119; honest note: in horizon mode a
+blueprint-bound meter-based schedule is re-rhythmed by its blueprint and generates - the
+nextDue meter-throw path was not reachable in these fixtures; reported, not fixed, per the
+wrapped-function rule); parity with a direct generatePMWorkRequests horizon call
+(id/timestamp-insensitive deep-equal, actor carried) (R120); permission gate (R121); conflict
+abandonment without stamp (R122); strip-safety + server stateSchema field + live round-trip +
+mobile diff empty (R123); change-log: ready save yields pmSchedule.change entries and NO
+pmAutoGeneration entries (R124; observed quirk reported, not fixed: diffCollection's
+{ changed: false } modes argument drops the default created:true, so workRequest.created entries
+are not emitted - pre-existing, untouched).
+Regression: V147 25/25, V148 35/35, V151 R106 4/4 + R107/R108 9/9, V152 R111-R115 28/28,
+battery A-E + clean PASS, health + web typecheck + build-cloud PASS, CRLF intact,
+route.ts 664 / cafm-store 684 (untouched) / useApp 91, mobile V52 diff empty, no SQL.
+
+KNOWN HONEST LIMITS: live multi-browser behavior is only provable in production - rehearsals are
+fixtures; server-side scheduling is OUT of scope by design (client piggyback only); the
+workRequest.created change-log quirk and the meter-based horizon behavior are reported, not fixed
+(generatePMWorkRequests is wrapped, never modified).

@@ -3,6 +3,7 @@ import type { AuditCampaign, AuditFinding, AuditInspection, AuditSettings, Audit
 import type { AuditAssurance } from "./equipment-inspection";
 import type { SuppressedPmOccurrence, BlueprintAuditEntry, SiteStakeholderTeam, SiteCoordinationRequirement, PmCoordinationRecord, SiteSlaConfig, CifmPerson, ChangeLogEntry, ChangeLogSettings, SplatShowcase } from "@cafm/shared-schema";
 import type { EduIdea, EduQuestion } from "./education";
+import type { PmAutoGenerationSettings } from "./pm-auto-generation";
 
 type AssignmentRole = "ESA_TM" | "ESA_CCM" | "TRADE_TM" | "TRADE_CM" | "ESA_TO" | "ESA_LJM" | "ESA_DO" | "ESA_IM";
 export interface TradeRoleMapping {
@@ -125,6 +126,8 @@ export interface DemoData {
   featurePermissionOverrides?: Record<string, boolean>;
   featureMatrixVersion?: number;
   siteSlaConfig?: SiteSlaConfig;
+  /** V153 (Section 202): per-site unattended PM generation settings (optional, absent = disabled, zod strip-safe). */
+  pmAutoGeneration?: PmAutoGenerationSettings;
   cifmPeople?: CifmPerson[];
   onboardingRequests?: import("@cafm/shared-schema").OnboardingRequest[];
   /** V102 (Section 152): educational-mode feedback, saved through the generic store path. */

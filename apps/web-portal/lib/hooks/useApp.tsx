@@ -7,6 +7,7 @@ import { resolveGovernanceActor } from "@/lib/governance-actor";
 import { resolveActiveProfile } from "@/lib/access-profiles";
 import { SiteContextProvider, useSiteContext } from "@/lib/contexts/SiteContext";
 import { CafmStoreProvider, useCafmStore } from "@/lib/cafm-store";
+import { PmAutoGenerationAgent } from "@/components/modules/PmAutoGenerationAgent";
 import type { Building, Floor, Room } from "@cafm/shared-schema";
 
 export interface AppContextType {
@@ -31,7 +32,8 @@ export interface AppContextType {
 export const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  return <SiteContextProvider><CafmStoreProvider><ScopedAppProvider>{children}</ScopedAppProvider></CafmStoreProvider></SiteContextProvider>;
+  // V153 (Section 202): piggyback unattended PM generation agent, inside CafmStoreProvider.
+  return <SiteContextProvider><CafmStoreProvider><PmAutoGenerationAgent /><ScopedAppProvider>{children}</ScopedAppProvider></CafmStoreProvider></SiteContextProvider>;
 }
 
 function ScopedAppProvider({ children }: { children: ReactNode }) {

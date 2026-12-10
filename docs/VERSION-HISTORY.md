@@ -1757,3 +1757,13 @@ Web-only (brief was V149; renumbered to stay monotonic after V151); mobile stays
 - M3: spec design note - V150 generation pre-flight will gate on cancelledPmOccupation + invalidPmsReferences; not wired now.
 
 Rehearsals: R111 5/5, R112 7/7, R113 5/5, R114 5/5, R115 6/6 (reuse gates, zero writes, 9 existing DQ groups byte-identical). Regression: V147 25/25, V148 35/35, V151 R105 9/9 + R106 4/4 + R107/R108 9/9 + R108-unit 7/7 + R109 8/8 + M6 5/5, battery A-E + clean, health + typechecks + build-cloud PASS, CRLF intact. PLATFORM_VERSION V152.
+
+V153 Section 202 automatic unattended pm generation.
+Web-portal only; mobile stays V52 (diff empty); no SQL; no new scripts/; never pushed.
+
+- M1: NEW lib/pm-auto-generation.ts - PmAutoGenerationSettings schema + pure planAutoPmGeneration (disabled / already-ran per UTC day / blocked via the V152 pmIntegrityGroups pre-flight on cancelledPmOccupation + invalidPmsReferences / ready building next exactly like the manual persist with rephasePmAssignments + validateBlueprintFamilies, then stamping lastRunDate+lastResult), plus canAutoGenerate + runAutoGenerationOnce (one commit, failures abandoned unstamped). DemoData.pmAutoGeneration (optional, strip-safe) + server stateSchema field (route.ts one appended field, still 664 lines); live round-trip verified. generatePMWorkRequests wrapped, never modified.
+- M2: NEW components/modules/PmAutoGenerationAgent.tsx mounted in useApp.tsx inside CafmStoreProvider (+2 lines, 91 total) - piggyback-only triggers, canGeneratePM_WR gate, no timers.
+- M3: Smart PM tab 3 "Automatic generation" panel (SuperAdmin/SiteAdministrator client-side gate like /sla-settings, client-side until V180) with status line + Data Quality link; saves via persist().
+- M4: manual generation byte-identical.
+
+Rehearsals: R116-R124 24/24 (throttle/rollover/loop-safety, pre-flight blocks, throw safety, parity vs direct horizon call, permission gate, conflict abandonment, strip-safety, change-log). Regression: V147 25/25, V148 35/35, V151 R106 4/4 + R107/R108 9/9, V152 R111-R115 28/28, battery A-E + clean, health + typecheck + build-cloud PASS, CRLF intact. Reported-not-fixed: diffCollection modes quirk suppresses workRequest.created entries; blueprint-bound meter-based schedules generate on the blueprint rhythm in horizon mode. PLATFORM_VERSION V153.
