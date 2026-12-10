@@ -3956,3 +3956,70 @@ reopen -> 'CAFM Mobile - V52'. Live checks: (1) offline FJ on the phone, Sync No
 SLA target/due/margin populated + appears in SLA analytics; (2) equivalent web FJ side-by-side;
 (3) node scripts/cafm-fj-sla-backfill.cjs report (CAFM_SYNC_TOKEN in env), read counts, then
 apply --yes if they look right; (4) old manually adjusted FJs unchanged.
+
+## Section 201: PMS integrity checks - observe-only Data Quality detectors (V152, mobile V52 unchanged)
+
+CONTEXT (Assessment 02, item 2; brief C:\Projects\cafm-code-handover-v149-pms-integrity-checks.md,
+renumbered: the repo was already at V151/Section 198 when this round ran, so it lands as V152 and
+Section 201 - 199/200 stay reserved for the delivered V156/V160 briefs). Runs on top of V151
+(6daf8f4). OBSERVE-ONLY: no automatic fixes, no writes, no generation changes. Web-only; mobile
+diff empty; NO SQL; no new dependencies. These detectors prepare V150: automatic generation must
+NOT run against a site failing cancelledPmOccupation or invalidPmsReferences (V150 wires that
+pre-flight; this round only provides the detectors - design note, no wiring now).
+
+MISSION 1 - detection model: NEW lib/analytics/pm-integrity.ts (pure, re-exported through the
+analytics-engine facade). Four detector groups returning labeled items {id, label, sub, link}
+with ZERO writes; staleness windows are documented constants (STALE_OCCURRENCE_DAYS = 30,
+STALE_NEXT_DUE_DAYS = 30):
+- A cancelledPmOccupation (high): PM WR with Percentage 27 + PM_CycleKey where NO WR has
+  replacesWrId = this WR_ID, the schedule's occurrenceExceptions has NO "cancelled" entry for
+  the occurrenceKey, and the cycle due date is older than 30 days - stuck in limbo, generation
+  skips it forever. Hint: restore via the WR restore panel (V148) or ledger-cancel.
+- B orphanedSuppressionRecords (medium): suppressedPmOccurrences whose schedule/equipment no
+  longer exists, duplicate suppressions for one occurrence, suppressions for a past occurrence
+  that already has a WR (outlived their purpose), equipmentSuspensions naming equipment gone
+  from the registry. Hint: clean-up guidance only.
+- C invalidPmsReferences (high): schedules referencing a missing blueprint, target equipment
+  codes absent from the registry, location targets (BL:/FL:/RM: pmTargetKey) pointing at
+  deleted buildings/floors/rooms; the item names the dangling reference explicitly.
+- D staleInconsistentSchedules (medium): active schedules whose NextDueDate is >30 days behind
+  the rhythm position (nextTickOnOrAfter) while nothing legitimately excludes generation -
+  isOccurrenceSuspended gates V147-suspended schedules OUT (no false positives); meter-based
+  schedules are info-level items (generation impossible until meter readings, V162);
+  sharedAnchorDate schedules whose NextDueDate is not on the rhythm; suspension records on
+  inactive schedules.
+Reuse gates (grep-verified R115a): occurrenceKey, nextTickOnOrAfter, shiftDays (pm-suppression),
+isOccurrenceSuspended (pm-equipment-suspension), pmTargetKey, createPMCycleKey (shared-schema)
+imported, never reimplemented. Known dead end surfaced, not fixed: meter-based schedules throw
+'requires a meter reading' on generation until V162.
+
+MISSION 2 - Data Quality integration: the four groups register in data-quality.ts DQ_WEIGHTS
+(weights 2/1/2/1 - dangling references and stuck cancellations undermine generation trust like
+orphanSchedule/equipmentNoRoom; suppression hygiene and staleness are cleanup-level). They are
+SITE-level findings, attached as a new `siteIssues: DqIssueGroup[]` field on DataQualityReport -
+the least invasive spot: per-building model and scoring untouched (R115d: pre/post bundles produce
+byte-identical building groups; the existing 9 groups' counts are unchanged). DqIssueItem gained
+an optional observe-only `link` for drilldowns. Totals include the site groups additively.
+DataQualityTab renders a "Site-level PMS integrity" section above the building sections with the
+same expandable group UI plus link buttons: occupation items -> /preventive-maintenance?wr=<id>
+(WR popup), schedule/suppression items -> /smart-pm, reference items -> /equipment?eq=<code> or
+/locations. CSV export gains site rows. Hint text only, never a write.
+
+MISSION 3 - V150 design note: V150's automatic generation pre-flight must refuse sites failing
+cancelledPmOccupation or invalidPmsReferences. Not wired here.
+
+REHEARSALS (all PASS): R111 detector A (stale cancelled flagged; replacement / ledger-cancel /
+inside-window NOT flagged; WR link present) 5/5; R112 detector B (deleted schedule/equipment,
+duplicate, past-with-WR flagged; healthy and retired-equipment suspensions NOT flagged) 7/7;
+R113 detector C (missing blueprint/equipment/room/building flagged with named references;
+healthy NOT flagged) 5/5; R114 detector D (stale flagged; V147-suspended NOT flagged; meter
+info-level; anchor mismatch; inactive-schedule suspensions) 5/5; R115 reuse gates + zero writes
+(pure) + existing 9 DQ groups byte-identical pre(HEAD)/post + additive siteIssues/totals 6/6.
+Regression: V147 R91-R96 25/25, V148 R98-R103 35/35, V151 R105 9/9, R106 4/4, R107+R108 9/9,
+R108-unit 7/7 (TZ=UTC), R109 8/8, M6 5/5, battery A-E + clean PASS, health + web/mobile/schema
+typecheck + build-cloud PASS, CRLF intact, mobile diff empty, no SQL.
+
+ACCEPTANCE: four PMS integrity groups live in Data Quality with record links, observe-only,
+reusing V147/V148 machinery, existing groups untouched, no false positives on legitimately
+suspended/occupied occurrences. Schema changes: NONE. ESA POC implications: the Data Quality tab
+now surfaces PMS integrity per site as the pre-flight signal V150 will enforce.

@@ -4,8 +4,9 @@
 // check takes a pre-fetched map of building -> IFC space codes (the tab fetches the
 // /api/bim-models catalogue + model files client-side, V143 pattern); buildings without
 // a model are NOT flagged. Nothing is hidden or guessed: every number is a list.
-import type { Building, CifmPerson, Equipment, PM_ChecklistStandard, PM_Schedule, Room } from "@cafm/shared-schema";
+import type { BaseWorkRequest, Building, CifmPerson, Equipment, Floor, PM_ChecklistStandard, PM_Schedule, Room, SuppressedPmOccurrence } from "@cafm/shared-schema";
 import { areaConflict } from "../floor-import/areas";
+import { pmIntegrityGroups } from "./pm-integrity";
 
 // Junk room codes from the Dec-2026 round: 10 digits starting with 9 (e.g. 9000000001).
 export const JUNK_ROOM_CODE = /^9\d{9}$/;
@@ -21,6 +22,15 @@ export const DQ_WEIGHTS = {
   bimMissing: 0.5,
   orphanSchedule: 2,
   personNoRoom: 1,
+  // V152 (Section 201): site-level PMS integrity groups (lib/analytics/pm-integrity.ts).
+  // Weights: dangling references and stuck cancelled occupations undermine generation trust
+  // (2, same as orphanSchedule / equipmentNoRoom); suppression hygiene and staleness are
+  // cleanup-level (1). They attach at SITE level (siteIssues below), so per-building
+  // scoring is untouched and the existing 9 groups stay byte-identical.
+  cancelledPmOccupation: 2,
+  orphanedSuppressionRecords: 1,
+  invalidPmsReferences: 2,
+  staleInconsistentSchedules: 1,
 } as const;
 
 export type DqSeverity = "high" | "medium" | "low";
@@ -29,6 +39,8 @@ export interface DqIssueItem {
   id: string;
   label: string;
   sub?: string;
+  /** V152 (Section 201): observe-only drilldown target for site-level items (never a write). */
+  link?: { href: string; label: string };
 }
 
 export interface DqIssueGroup {
@@ -52,7 +64,10 @@ export interface BuildingQuality {
 export interface DataQualityReport {
   siteId: string;
   buildings: BuildingQuality[];
-  /** Issue id -> total count across all buildings. */
+  /** V152 (Section 201): SITE-level PMS integrity groups (pm-integrity.ts) - attached here,
+   *  the least invasive spot: the per-building model and its scoring are untouched. */
+  siteIssues: DqIssueGroup[];
+  /** Issue id -> total count across all buildings AND site-level groups. */
   totals: Record<string, number>;
 }
 
@@ -66,6 +81,11 @@ export interface DataQualityInput {
   people: readonly CifmPerson[];
   /** building bl_id -> set of IFC space codes present in that building's model (bundled + uploaded). */
   bimCodesByBuilding?: Record<string, ReadonlySet<string>>;
+  // V152 (Section 201): inputs for the site-level PMS integrity detectors (optional so
+  // existing callers keep working; detectors see empty arrays when absent).
+  workRequests?: readonly BaseWorkRequest[];
+  floors?: readonly Floor[];
+  suppressedPmOccurrences?: readonly SuppressedPmOccurrence[];
 }
 
 const roomRef = (room: Room) => `${room.bl_id} / ${room.LevelName} / ${room.RoomCode}`;
@@ -138,7 +158,23 @@ export function dataQualityReport(input: DataQualityInput): DataQualityReport {
     return { buildingId: building.bl_id, name: building.Name, score, totalIssues, issues: groups };
   }).sort((a, b) => a.score - b.score || a.buildingId.localeCompare(b.buildingId));
 
+  // V152 (Section 201): site-level PMS integrity groups, observe-only (pm-integrity.ts).
+  // "today" is injected as UTC date so the report is deterministic per day.
+  const siteIssues: DqIssueGroup[] = pmIntegrityGroups({
+    siteId,
+    workRequests: input.workRequests ?? [],
+    schedules: input.schedules,
+    blueprints: input.blueprints,
+    equipment: input.equipment,
+    buildings: input.buildings,
+    floors: input.floors ?? [],
+    rooms: input.rooms,
+    suppressedPmOccurrences: input.suppressedPmOccurrences ?? [],
+    today: new Date().toISOString().slice(0, 10),
+  });
+
   const totals: Record<string, number> = {};
   for (const building of buildings) for (const group of building.issues) totals[group.id] = (totals[group.id] ?? 0) + group.count;
-  return { siteId, buildings, totals };
+  for (const group of siteIssues) totals[group.id] = (totals[group.id] ?? 0) + group.count;
+  return { siteId, buildings, siteIssues, totals };
 }

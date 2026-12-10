@@ -15,4 +15,5 @@ export * from "./analytics/sla-format";
 export * from "./analytics/timeseries";
 export * from "./analytics/pm-compliance";
 export * from "./analytics/data-quality";
+export * from "./analytics/pm-integrity";
 export * from "./analytics/summary";

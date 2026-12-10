@@ -7,9 +7,10 @@
 // check uses the /api/bim-models catalogue (bundled + uploaded, V143) fetched client-side;
 // buildings without a model are not flagged. Read-only over the store; no automatic actions.
 import React, { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 
 import type { DemoData } from "@/lib/cafm-data";
-import { dataQualityReport, toCsv, type BuildingQuality, type DqSeverity } from "@/lib/analytics-engine";
+import { dataQualityReport, toCsv, type BuildingQuality, type DqIssueGroup, type DqSeverity } from "@/lib/analytics-engine";
 import { fetchBimModels } from "@/components/common/LocateInBim";
 import { HBarRow, KpiCard, Section } from "./analytics-ui";
 
@@ -78,6 +79,10 @@ export function DataQualityTab({ data, siteId, registerExport }: {
     blueprints: data.blueprints,
     people: data.cifmPeople ?? [],
     bimCodesByBuilding: bimCodes,
+    // V152 (Section 201): site-level PMS integrity detectors (observe-only).
+    workRequests: data.workRequests,
+    floors: data.floors,
+    suppressedPmOccurrences: data.suppressedPmOccurrences ?? [],
   }), [data, siteId, bimCodes]);
 
   const shown = useMemo(() => {
@@ -89,9 +94,12 @@ export function DataQualityTab({ data, siteId, registerExport }: {
     registerExport(() => ({
       name: "analytics-data-quality.csv",
       csv: toCsv(
-        ["Building", "Issue", "Severity", "Count", "Items"],
-        report.buildings.flatMap((building) =>
-          building.issues.map((group) => [building.buildingId, group.label, group.severity, group.count, group.items.map((item) => item.id).join(" | ")])),
+        ["Scope", "Building", "Issue", "Severity", "Count", "Items"],
+        [
+          ...report.siteIssues.map((group) => ["site", "—", group.label, group.severity, group.count, group.items.map((item) => item.id).join(" | ")] as Array<string | number>),
+          ...report.buildings.flatMap((building) =>
+            building.issues.map((group) => [building.buildingId, group.label, group.severity, group.count, group.items.map((item) => item.id).join(" | ")] as Array<string | number>)),
+        ],
       ),
     }));
   }, [registerExport, report]);
@@ -134,10 +142,55 @@ export function DataQualityTab({ data, siteId, registerExport }: {
         </div>
       </Section>
 
+      {/* V152 (Section 201): site-level PMS integrity groups (observe-only, drilldown links) */}
+      {report.siteIssues.length > 0 && <SiteIssues groups={report.siteIssues} />}
+
       {/* Issue groups per shown building */}
       {shown.map((building) => <BuildingIssues key={building.buildingId} building={building} />)}
       {shown.length === 0 && <p className="py-6 text-center text-xs text-gray-500">No buildings match.</p>}
     </div>
+  );
+}
+
+// V152 (Section 201): site-level PMS integrity section - same group UI as buildings, plus
+// observe-only drilldown links (WR popup / Smart PM / equipment registry / locations).
+function SiteIssues({ groups }: { groups: DqIssueGroup[] }) {
+  const router = useRouter();
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+  const toggle = (id: string) => setOpenGroups((current) => ({ ...current, [id]: !current[id] }));
+  const total = groups.reduce((sum, group) => sum + group.count, 0);
+  return (
+    <Section title={`Site-level PMS integrity — ${total} finding${total === 1 ? "" : "s"} (observe-only; V150 pre-flight will gate on the high groups)`}>
+      <div className="space-y-2">
+        {groups.map((group) => (
+          <div key={group.id} className="rounded-lg border border-gray-200">
+            <button type="button" onClick={() => toggle(group.id)} aria-expanded={!!openGroups[group.id]}
+              className="flex w-full flex-wrap items-center gap-2 px-3 py-2 text-left hover:bg-gray-50">
+              <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${SEVERITY_TONE[group.severity]}`}>{group.severity}</span>
+              <span className="text-xs font-bold text-gray-900">{group.label}</span>
+              <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-gray-700">{group.count}</span>
+              <span className="text-[11px] text-gray-500">{openGroups[group.id] ? "▾ hide list" : "▸ show list"}</span>
+            </button>
+            <p className="px-3 pb-1 text-[11px] italic text-gray-500">{group.hint}</p>
+            {openGroups[group.id] && (
+              <ul className="max-h-48 divide-y divide-gray-100 overflow-y-auto border-t">
+                {group.items.map((item) => (
+                  <li key={item.id} className="px-3 py-1 text-[11px] text-gray-700">
+                    <span className="font-semibold text-gray-900">{item.label}</span>
+                    <span className="text-gray-400"> · {item.id}</span>
+                    {item.sub && <span className="text-gray-500"> · {item.sub}</span>}
+                    {item.link && (
+                      <button type="button" className="ml-2 text-blue-700 underline"
+                        onClick={() => router.push(item.link!.href)}>{item.link.label}</button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ))}
+      </div>
+    </Section>
   );
 }
 

@@ -1748,3 +1748,12 @@ Web + shared-schema + mobile V52 + new repo script; no SQL; never pushed.
 
 Rehearsals: R105 9/9+9/9, R106 4/4, R107+R108 live 9/9, R108-unit 7/7 x2 TZ, R109 8/8 x3 TZ + live, M6 5/5; R110: V133 36/36, V134 20/20, V134.1 15/15, R29 21/21, V147 25/25, V148 35/35, battery A-E + clean, mobile vitest 33/75 identical to HEAD baseline.
 Health + web/mobile/schema typecheck + build-cloud PASS; CRLF intact; no SQL; PLATFORM_VERSION V151.
+
+V152 Section 201 pms integrity checks.
+Web-only (brief was V149; renumbered to stay monotonic after V151); mobile stays V52 (diff empty); no SQL; never pushed.
+
+- M1: NEW lib/analytics/pm-integrity.ts - four pure observe-only detector groups (cancelledPmOccupation, orphanedSuppressionRecords, invalidPmsReferences, staleInconsistentSchedules) with documented 30-day staleness windows, reusing pm-suppression/pm-equipment-suspension/shared-schema helpers (imported, never forked); re-exported via the analytics-engine facade.
+- M2: DQ integration - 4 new DQ_WEIGHTS keys (2/1/2/1) attached as site-level `siteIssues` on DataQualityReport (per-building scoring untouched, byte-identical pre/post); DqIssueItem gained an optional observe-only drilldown link; DataQualityTab renders the site-level section with links (WR popup / Smart PM / equipment registry / locations) and CSV export gains site rows.
+- M3: spec design note - V150 generation pre-flight will gate on cancelledPmOccupation + invalidPmsReferences; not wired now.
+
+Rehearsals: R111 5/5, R112 7/7, R113 5/5, R114 5/5, R115 6/6 (reuse gates, zero writes, 9 existing DQ groups byte-identical). Regression: V147 25/25, V148 35/35, V151 R105 9/9 + R106 4/4 + R107/R108 9/9 + R108-unit 7/7 + R109 8/8 + M6 5/5, battery A-E + clean, health + typechecks + build-cloud PASS, CRLF intact. PLATFORM_VERSION V152.
