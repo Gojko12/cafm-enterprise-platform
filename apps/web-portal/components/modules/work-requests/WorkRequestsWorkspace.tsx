@@ -28,7 +28,7 @@ export function WorkRequestsWorkspace({ fixedType }: { fixedType: WR_Type }) {
     workRequests, activeSiteId, view, filterVersion, groupLJ, pmView, setPmView, initialTab, setInitialTab,
     drawerOpen, setDrawerOpen, fastJobOpen, setFastJobOpen, drawerMode, setDrawerMode,
     selectedWR, setSelectedWR, pmPopupWR, setPmPopupWR, filteredRequests, setColumnFilterCount,
-    handleViewWR, handleEscalateToLJ, handleSubmitWR, handleSubmitFJ,
+    handleViewWR, handleEscalateToLJ, handleSubmitWR, handleSubmitFJ, assignedOnly,
   } = queue;
   const coordinationActionCount = useCoordinationActionCount(90);
 
@@ -63,6 +63,8 @@ export function WorkRequestsWorkspace({ fixedType }: { fixedType: WR_Type }) {
 
   return (
     <div className="space-y-6 p-6">
+      {/* V154 (Section 203): explains the smaller list when the queue is assigned-only scoped. */}
+      {assignedOnly && <p className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">Assigned-only view: you see work requests assigned to you or created by you.</p>}
       {pmViewSwitcher}
       <WorkRequestsFilterBar queue={queue} requestType={fixedType} />
       {view === "card" && signalFilters}

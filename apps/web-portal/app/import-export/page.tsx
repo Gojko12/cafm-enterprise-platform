@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { ModuleAccessGate } from "@/components/common/ModuleAccessGate";
 import { useActiveUserPermissions, useCafmStore, type DemoData } from "@/lib/cafm-store";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
 import { downloadSite, downloadTemplate, dryRun, entities, type Entity, type Preview } from "@/lib/bulk-import";
@@ -84,6 +85,7 @@ export default function ImportExportPage() {
     }
   };
   return (
+    <ModuleAccessGate moduleKey="importExport" title="Import/Export">
     <div className="mx-auto max-w-7xl space-y-6 p-6">
       <h1 className="text-3xl font-bold">Bulk Import / Export</h1>
       <p>Active site: <strong>{activeSiteId}</strong>. Each import updates one entity type; locations are imported as buildings, floors, then rooms.</p>
@@ -139,5 +141,6 @@ export default function ImportExportPage() {
         </div>
       </div>
     </div>
+    </ModuleAccessGate>
   );
 }

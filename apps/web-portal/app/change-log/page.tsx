@@ -1,9 +1,8 @@
 "use client";
 
-import React from "react";
-
+import { ModuleAccessGate } from "@/components/common/ModuleAccessGate";
 import { ChangeLogView } from "@/components/modules/change-log/ChangeLogView";
 
 export default function ChangeLogPage() {
-  return <ChangeLogView />;
+  return <ModuleAccessGate moduleKey="changeLog" title="Change Log"><ChangeLogView /></ModuleAccessGate>;
 }

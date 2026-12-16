@@ -24,6 +24,8 @@ export const PERSON_MODULE_CATALOG: Array<{ key: string; label: string; href: st
   { key: "coordinationHub", label: "Coordination Hub", href: "/coordination-hub" },
   { key: "importExport", label: "Import/Export", href: "/import-export" },
   { key: "analytics", label: "Analytics", href: "/analytics" },
+  // V154 (Section 203): the change-log page was a real module with no revocation path at all.
+  { key: "changeLog", label: "Change Log", href: "/change-log" },
 ];
 
 /** The module key for a route (undefined when the route cannot be revoked). */

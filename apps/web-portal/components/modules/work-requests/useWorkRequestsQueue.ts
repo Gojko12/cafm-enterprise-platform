@@ -47,12 +47,21 @@ export function isInPmQueue(wr: BaseWorkRequest, queue: PmQueueBucket): boolean 
 
 export function useWorkRequestsQueue(requestType: WR_Type) {
   const { activeSiteId, currentUser, activePerson } = useSiteContext();
-  const { currentRole } = useApp();
+  const { currentRole, canAccess } = useApp();
   const { data, setData } = useCafmStore();
   const { profile, permissions } = useActiveUserPermissions();
   const searchParams = useSearchParams();
   const router = useRouter();
   const workRequests = data.workRequests;
+  // V154 (Section 203): enforce the readAll/readAssigned promise (dead-letter permissions until
+  // now). Without "workRequests.readAll" the queue is scoped to WRs assigned to or created by
+  // the active person - deny-wins default, so a person with NEITHER permission (e.g.
+  // StandardEmployee) is also assigned-only. SuperAdmin always passes via canAccess.
+  // (Brief said AssignedToUserId; the WR schema carries the assignment as AssignedUserIds[] -
+  // same semantics, adapted to the real field.)
+  const readAll = canAccess("workRequests.readAll");
+  const assignedOnly = !readAll;
+  const visibleRequests = readAll ? workRequests : workRequests.filter((wr) => (wr.AssignedUserIds ?? []).includes(activePerson) || wr.CreatedBy === activePerson);
   const [view, setView] = useState<"grid" | "card">("grid");
   const [isFilterExpanded, setFilterExpanded] = useState(false);
   const [filterVersion, setFilterVersion] = useState(0);
@@ -98,7 +107,7 @@ export function useWorkRequestsQueue(requestType: WR_Type) {
   const siteRooms = data.rooms.filter((item) => item.SiteId === activeSiteId);
   const siteEquipment = data.equipment.filter((item) => item.SiteId === activeSiteId);
 
-  const siteRequests = workRequests.filter((wr) => wr.SiteId === activeSiteId && wr.WR_Type === requestType && !!profile &&
+  const siteRequests = visibleRequests.filter((wr) => wr.SiteId === activeSiteId && wr.WR_Type === requestType && !!profile &&
     profile.vpaTrades.some((trade) => trade === wr.TradeName || trade === wr.TradeId) &&
     (!profile.vpaBuildingIds.length || profile.vpaBuildingIds.includes(wr.bl_id)));
 
@@ -274,7 +283,7 @@ export function useWorkRequestsQueue(requestType: WR_Type) {
     initialTab, setInitialTab, signalFilter, setSignalFilter, locationFilter, setLocationFilter,
     selectedEquipmentCodes, setSelectedEquipmentCodes, textFilter, setTextFilter,
     dueDateFrom, setDueDateFrom, dueDateTo, setDueDateTo,
-    siteBuildings, siteFloors, siteRooms, siteEquipment, siteRequests, scopedRequests, filteredRequests,
+    siteBuildings, siteFloors, siteRooms, siteEquipment, siteRequests, scopedRequests, filteredRequests, assignedOnly,
     hasSignal, signalsHidden, resetFilters, handleSubmitFJ, handleCreateLJ, handleViewWR, handleEscalateToLJ, handleSubmitWR,
   };
 }

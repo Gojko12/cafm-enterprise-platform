@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import { ModuleAccessGate } from "@/components/common/ModuleAccessGate";
 import { useActiveUserPermissions, useCafmStore, type DemoData } from "@/lib/cafm-store";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
 import { auditSystem } from "@/lib/audit-assurance-seed";
@@ -140,7 +141,7 @@ export default function AuditAssurancePage() {
   };
   const options = (values: string[]) => [...new Set(values)].sort().map((value) => <option key={value} value={value}>{value}</option>);
   const matrix = (label: string, key: (f: AuditFinding) => string) => <div className={panel}><h3 className="font-semibold">{label}</h3><table className="w-full text-sm"><thead><tr><th className={cell}>Group</th><th className={cell}>Findings</th><th className={cell}>Overdue</th></tr></thead><tbody>{[...new Set(findings.map(key))].sort().map((value) => <tr key={value}><td className={cell}>{value}</td><td className={cell}>{findings.filter((f) => key(f) === value).length}</td><td className={cell}>{findings.filter((f) => key(f) === value && isFindingOverdue(f, today())).length}</td></tr>)}</tbody></table></div>;
-  return <main className="space-y-4 p-6 text-slate-800">
+  return <ModuleAccessGate moduleKey="auditAssurance" title="Audit & Assurance"><main className="space-y-4 p-6 text-slate-800">
     <header><h1 className="text-2xl font-bold">Technical Audit &amp; Assurance</h1><p className="text-sm text-slate-500">Site-scoped external audit lifecycle · {activeSiteId} · {activePerson}</p></header>
     <div className="flex flex-wrap gap-2 rounded bg-blue-50 p-3">{stages.map((s, i) => <button key={s.label} className="rounded border border-blue-200 bg-white px-3 py-2 text-sm hover:bg-blue-100" onClick={() => { setFilters({ ...emptyFilters, state: s.state }); setTab(s.tab); }}>{i + 1}. {s.label} <strong>({s.count})</strong> {i < stages.length - 1 && "➔"}</button>)}</div>
     <nav className="flex flex-wrap gap-1">{tabs.map((label, i) => <button key={label} onClick={() => setTab(i)} className={`rounded px-3 py-2 text-sm ${tab === i ? "bg-blue-700 text-white" : "bg-slate-100 hover:bg-slate-200"}`}>{i + 1}. {label}</button>)}</nav>
@@ -210,5 +211,5 @@ export default function AuditAssurancePage() {
       <label>Operational status<select className={input} value={operational} onChange={(e) => setOperational(e.target.value as AuditFinding["operationalStatus"])}>{options(["Operational", "Degraded", "Non-Operational", "Inaccessible"])}</select></label><label>Responsible party<select className={input} value={responsible} onChange={(e) => setResponsible(e.target.value as AuditFinding["responsibleParty"])}>{options(["Contractor", "Owner / ESA", "Third-Party Specialist"])}</select></label></div>
       <p className="text-sm">Deadline: {discovered && /^\d{4}-\d{2}-\d{2}$/.test(discovered) ? calculateDeadline(discovered, urgency, data.auditSettings) : "Select date"} (UTC calendar days)</p>
       <label className="block">Contractor<input required className={input} value={contractor} onChange={(e) => setContractor(e.target.value)} /></label><label className="block">Title<input required className={input} value={title} onChange={(e) => setTitle(e.target.value)} /></label><label className="block">Observation<textarea required className={input} value={observation} onChange={(e) => setObservation(e.target.value)} /></label><label className="block">Recommended remedy<textarea required className={input} value={remedy} onChange={(e) => setRemedy(e.target.value)} /></label><button className={button} disabled={!authorized || busy}>Save finding</button></form></div>}
-  </main>;
+  </main></ModuleAccessGate>;
 }

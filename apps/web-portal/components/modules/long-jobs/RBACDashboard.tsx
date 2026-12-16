@@ -21,6 +21,7 @@ import {
   Edit2,
   ChevronDown,
   ChevronUp,
+  KeyRound,
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useCafmStore, useActiveUserPermissions, TRADE_ASSIGNMENT_ROLES, SITE_ASSIGNMENT_ROLES, ROLE_LABELS } from "@/lib/cafm-store";
@@ -108,6 +109,13 @@ export function RBACDashboard() {
     CONSOLE_TABS.some((tab) => tab.id === requestedTab) ? (requestedTab as ConsoleTab) : LEGACY_TAB_IDS[requestedTab] ?? "directory",
   );
   const [rolesView, setRolesView] = useState<RolesView>("people");
+  // V154 (Section 203): People Directory "Access…" deep link - opens the exceptions sub-view with that person preselected.
+  const [exceptionPersonId, setExceptionPersonId] = useState<string | null>(null);
+  const openAccessFor = (personName: string) => {
+    const profile = data.userAccessProfiles.find((item) => item.siteId === activeSiteId && item.personName === personName);
+    setExceptionPersonId(profile?.id ?? null);
+    setRolesView("exceptions");
+  };
   const [fmEditing, setFmEditing] = useState<CifmPerson | null>(null);
   const setActiveTab = (tab: ConsoleTab) => {
     setActiveTabState(tab);
@@ -203,6 +211,7 @@ export function RBACDashboard() {
         onEditUser={setEditingUser}
         expandedUser={expandedUser}
         setExpandedUser={setExpandedUser}
+        onAccessPerson={openAccessFor}
       />
       </details>
       {editingUser && <EditLoginAccountModal user={editingUser} isSuperAdminEditor={isSuperAdminEditor}
@@ -253,7 +262,7 @@ export function RBACDashboard() {
 
       {rolesView === "modules" && <FeaturePermissionMatrix canEdit={canEditMatrices} />}
       {rolesView === "operations" && <UserAccessMatrix key={activeSiteId} mode="roles" />}
-      {rolesView === "exceptions" && <PersonPermissionExceptions />}
+      {rolesView === "exceptions" && <PersonPermissionExceptions key={exceptionPersonId ?? "none"} initialPerson={exceptionPersonId ?? undefined} />}
       </>}
 
       {activeTab === "stages" && <LJRoleActionMatrix canEdit={canEditMatrices} />}
@@ -275,6 +284,7 @@ function UserAccessMonitor({
   onEditUser,
   expandedUser,
   setExpandedUser,
+  onAccessPerson,
 }: {
   users: UserAccess[];
   profiles: UserAccessProfile[];
@@ -286,6 +296,7 @@ function UserAccessMonitor({
   onEditUser: (user: UserAccess) => void;
   expandedUser: string | null;
   setExpandedUser: (userId: string | null) => void;
+  onAccessPerson?: (personName: string) => void;
 }) {
   const [showAddForm, setShowAddForm] = useState(false);
   const [newUser, setNewUser] = useState<Partial<UserAccess>>({
@@ -448,6 +459,17 @@ function UserAccessMonitor({
                           <ChevronDown size={18} />
                         )}
                       </button>
+                      {onAccessPerson && (
+                        <button
+                          type="button"
+                          aria-label={`Access for ${user.DisplayName}`}
+                          title="Open this person's permission exceptions"
+                          onClick={() => onAccessPerson(user.DisplayName)}
+                          className="p-1 hover:bg-gray-200 rounded text-emerald-600"
+                        >
+                          <KeyRound size={18} />
+                        </button>
+                      )}
                       <button
                         type="button"
                         aria-label={`Edit user ${user.DisplayName}`}

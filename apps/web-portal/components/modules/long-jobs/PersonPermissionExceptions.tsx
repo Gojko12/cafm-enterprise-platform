@@ -72,13 +72,14 @@ function EffectBadge({ inherited, effective }: { inherited: boolean; effective: 
   return <span className="rounded-full bg-slate-50 px-2 py-0.5 text-[11px] text-slate-400">No · from roles</span>;
 }
 
-export function PersonPermissionExceptions() {
+export function PersonPermissionExceptions({ initialPerson }: { initialPerson?: string }) {
   const { data, setData } = useCafmStore();
   const { activeSiteId, activePerson } = useSiteContext();
   const { profile: myProfile } = useActiveUserPermissions();
   const canEdit = !!myProfile && (!!myProfile.isSuperAdmin || !!myProfile.isSiteAdmin);
   const [query, setQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // V154 (Section 203): the People Directory "Access…" action preselects the person here.
+  const [selectedId, setSelectedId] = useState<string | null>(initialPerson ?? null);
   const [permissionQuery, setPermissionQuery] = useState("");
 
   const profiles = data.userAccessProfiles.filter((item) => item.siteId === activeSiteId && isPersonProfile(item));

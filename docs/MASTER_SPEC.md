@@ -4100,3 +4100,68 @@ KNOWN HONEST LIMITS: live multi-browser behavior is only provable in production 
 fixtures; server-side scheduling is OUT of scope by design (client piggyback only); the
 workRequest.created change-log quirk and the meter-based horizon behavior are reported, not fixed
 (generatePMWorkRequests is wrapped, never modified).
+
+## Section 203: Module access control completion (V154, mobile V52 unchanged)
+
+CONTEXT (brief C:\Projects\cafm-code-handover-v154-module-access-control.md, base 7da3123 = V153,
+so this lands as V154 / Section 203 with no renumbering; 199/200 stay reserved for V156/V160).
+Web-portal only; packages/shared-schema/src untouched (grep gate R131a); apps/mobile-app untouched
+(R131b; version.ts V52, sw.js cafm-mobile-v52); NO SQL; no new scripts/; not pushed.
+
+HONEST FRAMING (verbatim in spirit): all enforcement here is CLIENT-SIDE until identity exists
+(V173 strict actor / ESA SSO). The shared CAFM_SYNC_TOKEN still hands the full site blob to any
+caller, so this is UI-level access control, not data security.
+
+MISSION 1 - gate: NEW components/common/ModuleAccessGate.tsx - { moduleKey, title, children };
+when useApp().moduleAccessDenied(moduleKey) it renders the same no-access card style and copy as
+WorkRequestsWorkspace (title + "Your access profile does not include this module. Ask an
+administrator to restore it under People & Permissions -> Person Permission Exceptions."). The
+existing checks in WorkRequestsWorkspace and GroundStationsWorkspace are untouched.
+
+MISSION 2 - mount: the gate is mounted in the PAGE file of all 13 previously unguarded modules
+(locations, floor-plans, bim-viewer, equipment, desk-reservations, smart-pm, technical-audits,
+audit-assurance, scheduler, mission-control, coordination-hub, import-export, analytics), each
+with its catalog key and title, so the workspace never loads for a revoked person. The 4
+already-guarded workspaces (PM/FJ/LJ/groundStations) keep their existing checks.
+
+MISSION 3 - catalog completion: PERSON_MODULE_CATALOG gained { key: "changeLog", label
+"Change Log", href: "/change-log" } (now 18 entries) and the change-log page mounts the gate -
+previously a real module with no revocation path. No other routes added: /freezes, /audits,
+/rate-fj, /sla-settings and /admin/* stay out of the catalog by design (/admin/rbac is never
+revocable; administration stays role-governed).
+
+MISSION 4 - assigned-only queue scope (the dead-letter permissions enforced): useWorkRequestsQueue
+now computes readAll = canAccess("workRequests.readAll") and, when false, scopes the queue's
+workRequests to (AssignedUserIds includes activePerson) OR (CreatedBy === activePerson) for ALL
+THREE queues (PM/FJ/LJ), applied before every existing filter so counts/groups/drilldowns stay
+consistent. Deny-wins default: a person with neither permission (StandardEmployee) is also
+assigned-only; SuperAdmin always passes. Drift note: the brief named wr.AssignedToUserId, but that
+field exists only on LJAcceptanceGate - the WR carries assignment as AssignedUserIds[], so the
+rule is implemented with AssignedUserIds (same semantics). When scoped, WorkRequestsWorkspace
+renders a dismiss-free banner "Assigned-only view: you see work requests assigned to you or created
+by you." No changes to coordination hub, analytics, or other consumers of data.workRequests.
+canAccess/applyPersonExceptions semantics untouched (denies win; grants never apply to
+HARD_LOCKED_FEATURES; workRequests.readAll is NOT hard-locked, so exceptions.added can grant it -
+asserted in R128c/d).
+
+MISSION 5 - deep link: RBACDashboard People Directory gained a per-person "Access…" action
+(KeyRound button) that switches to the roles tab's exceptions sub-view with that person
+preselected: openAccessFor resolves the profile id, setRolesView("exceptions"), and
+<PersonPermissionExceptions key={exceptionPersonId} initialPerson={...} /> remounts with the person
+preselected (new optional initialPerson prop, tri-state editor unchanged).
+
+REHEARSALS (all PASS, R125-R131 30/30): R125 gate unit (revoked -> card, children not rendered;
+allowed -> children; SuperAdmin never blocked); R126 catalog coverage grep gate (every catalog href
+page-mounts the gate or is one of the 4 pre-guarded workspaces; 18 entries incl. changeLog); R127
+assigned-only scope across PM/FJ/LJ (scoped sees W1+W2 not W3; readAll sees all; SuperAdmin passes;
+StandardEmployee deny-wins); R128 exceptions outrank roles (removed denies, added grants since
+not hard-locked, real roleHasPermission facts, real canAccess deny-wins source); R129 changeLog
+module (route key, page gate, /admin and out-of-scope routes absent); R130 deep-link wiring;
+R131 grep gates (no shared-schema/src diff, no mobile diff, V52/v52 intact).
+Regression: V147 25/25, V148 35/35, V151 R106 4/4 + R107/R108 9/9 (live), V152 R111-R115 28/28,
+V153 R116-R124 24/24, battery A-E + clean PASS (disk-backend rehearsal stack after the rehearsal
+PG cluster's system catalog was lost - rebuilt as a seeded disk-backend dev server, noted honestly),
+health + web typecheck + build-cloud PASS, CRLF intact, no SQL.
+
+KNOWN HONEST LIMITS: client-side enforcement only until identity (V173/ESA SSO); the shared sync
+token still returns full site state; rehearsals are fixtures, live behavior is proven in production.

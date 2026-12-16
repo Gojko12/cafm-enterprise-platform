@@ -1767,3 +1767,13 @@ Web-portal only; mobile stays V52 (diff empty); no SQL; no new scripts/; never p
 - M4: manual generation byte-identical.
 
 Rehearsals: R116-R124 24/24 (throttle/rollover/loop-safety, pre-flight blocks, throw safety, parity vs direct horizon call, permission gate, conflict abandonment, strip-safety, change-log). Regression: V147 25/25, V148 35/35, V151 R106 4/4 + R107/R108 9/9, V152 R111-R115 28/28, battery A-E + clean, health + typecheck + build-cloud PASS, CRLF intact. Reported-not-fixed: diffCollection modes quirk suppresses workRequest.created entries; blueprint-bound meter-based schedules generate on the blueprint rhythm in horizon mode. PLATFORM_VERSION V153.
+
+V154 Section 203 module access control.
+Web-portal only; shared-schema/src untouched; mobile stays V52 (diff empty); no SQL; never pushed.
+
+- M1/M2: NEW components/common/ModuleAccessGate.tsx mounted in the page file of all 13 previously unguarded module pages (locations, floor-plans, bim-viewer, equipment, desk-reservations, smart-pm, technical-audits, audit-assurance, scheduler, mission-control, coordination-hub, import-export, analytics); the 4 pre-guarded workspaces untouched.
+- M3: PERSON_MODULE_CATALOG + changeLog entry (18 total) + gate on /change-log; /admin and out-of-scope routes deliberately not revocable.
+- M4: useWorkRequestsQueue enforces workRequests.readAll - without it the PM/FJ/LJ queues are scoped to AssignedUserIds/CreatedBy of the active person (deny-wins; SuperAdmin passes); banner in WorkRequestsWorkspace. Drift note: brief's AssignedToUserId exists only on LJ gates - implemented with the real AssignedUserIds field.
+- M5: People Directory "Access…" per-person action deep-links to the exceptions editor with the person preselected (initialPerson prop, tri-state editor unchanged).
+
+Rehearsals: R125-R131 30/30. Regression: V147 25/25, V148 35/35, V151 R106 4/4 + R107/R108 9/9, V152 28/28, V153 24/24, battery A-E + clean, health + typecheck + build-cloud PASS, CRLF intact. Honest limit: client-side enforcement only until V173 identity; sync token still returns full site state. PLATFORM_VERSION V154.

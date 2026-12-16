@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { ModuleAccessGate } from "@/components/common/ModuleAccessGate";
 import { CLASSICAL_TRADES, PM_FREQUENCY_RANKS, PM_ChecklistStandardSchema, pmTargetKey } from "@cafm/shared-schema";
 import type { PM_ChecklistStandard, PMFrequencyCode, PM_Schedule } from "@cafm/shared-schema";
 import { useActiveUserPermissions, useCafmStore } from "@/lib/cafm-store";
@@ -32,7 +33,7 @@ const rank = (bp: PM_ChecklistStandard) => PM_FREQUENCY_RANKS[bp.frequencyCode!]
 
 export default function SmartPMPage() {
   const { activeSiteId, activePerson } = useSiteContext();
-  return <SmartPMWorkspace key={activeSiteId} site={activeSiteId} actor={activePerson} />;
+  return <ModuleAccessGate moduleKey="smartPm" title="SmartPM"><SmartPMWorkspace key={activeSiteId} site={activeSiteId} actor={activePerson} /></ModuleAccessGate>;
 }
 function SmartPMWorkspace({ site, actor }: { site: DemoData["sites"][number]; actor: string }) {
   const { data, commitSnapshot } = useCafmStore();

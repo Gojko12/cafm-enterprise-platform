@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import { ModuleAccessGate } from "@/components/common/ModuleAccessGate";
 import { CLASSICAL_TRADES } from "@cafm/shared-schema";
 import type { BaseWorkRequest } from "@cafm/shared-schema";
 import { useActiveUserPermissions, useCafmStore } from "@/lib/cafm-store";
@@ -40,7 +41,7 @@ type Move = { id: string; from?: string; person: string; date: string; start?: s
 const button = "rounded border bg-white px-2 py-1 text-xs hover:bg-slate-100";
 
 export default function SchedulerPage() {
-  return <React.Suspense fallback={<div className="p-3">Loading scheduler…</div>}><SchedulerContent /></React.Suspense>;
+  return <ModuleAccessGate moduleKey="scheduler" title="Scheduler"><React.Suspense fallback={<div className="p-3">Loading scheduler…</div>}><SchedulerContent /></React.Suspense></ModuleAccessGate>;
 }
 
 function SchedulerContent() {

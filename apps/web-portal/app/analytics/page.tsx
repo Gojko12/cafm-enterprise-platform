@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ModuleAccessGate } from "@/components/common/ModuleAccessGate";
 import { BarChart3, Download, Printer } from "lucide-react";
 import type { BaseWorkRequest } from "@cafm/shared-schema";
 import { formatDateDDMMYYYY } from "@cafm/shared-schema";
@@ -107,7 +108,9 @@ export default function AnalyticsPage() {
   };
 
   return (
+    <ModuleAccessGate moduleKey="analytics" title="Analytics">
     <div className="min-h-screen bg-gray-100 p-5 print-area">
+
       <div className="mx-auto max-w-7xl space-y-4">
         {/* Global Analytics Header Bar */}
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-white p-4">
@@ -191,5 +194,6 @@ export default function AnalyticsPage() {
         <LJWorkRequestPopup workRequest={actualPopupWr} onClose={() => setWrPopup(null)} onNavigate={navigatePopup} />
       )}
     </div>
+    </ModuleAccessGate>
   );
 }
