@@ -1777,3 +1777,13 @@ Web-portal only; shared-schema/src untouched; mobile stays V52 (diff empty); no 
 - M5: People Directory "Access…" per-person action deep-links to the exceptions editor with the person preselected (initialPerson prop, tri-state editor unchanged).
 
 Rehearsals: R125-R131 30/30. Regression: V147 25/25, V148 35/35, V151 R106 4/4 + R107/R108 9/9, V152 28/28, V153 24/24, battery A-E + clean, health + typecheck + build-cloud PASS, CRLF intact. Honest limit: client-side enforcement only until V173 identity; sync token still returns full site state. PLATFORM_VERSION V154.
+
+V155 Section 204 webgl crash hardening.
+Web-portal only; mobile stays V52 (diff empty); shared-schema untouched; no SQL; no new scripts/; no new dependencies; never pushed.
+
+- M1: BIMViewer.tsx 741 -> 771 (net +30, cap 800) - exported probeWebglSupport plain-canvas probe run BEFORE any THREE object; try/catch around new THREE.WebGLRenderer; webglUnavailable state swaps the viewer container for a rose fallback panel ("3D viewing is unavailable ... check chrome://gpu").
+- M2: NEW app/error.tsx segment boundary - friendly card with message + digest + Reload + Ctrl+F5 hint, full error to console.error.
+- M3: NEW app/global-error.tsx root boundary with its own html/body + Reload.
+- M4: NEW components/common/ChunkRecovery.tsx mounted once in useApp.tsx AppProvider (+2 lines, 93 total) - ChunkLoadError/"Loading chunk"/"Failed to fetch dynamically imported module" -> ONE sessionStorage-guarded reload per 30 s (flag cafm-chunk-reload-at), unrelated errors ignored.
+
+Rehearsals: R132-R137 21/21 (probe unit, renderer-throw fallback, segment boundary, global boundary, chunk-recovery once-per-30s, grep gates incl. CRLF + no-deps + mobile/schema/scripts empty). Regression: V147 25/25, V148 35/35, V151 R106 4/4 + R107/R108 9/9 live, V152 28/28, V153 24/24, V154 30/30, battery A-E + clean PASS, health + typecheck + build-cloud PASS, CRLF intact. Honest limits: the 17-12 crash root cause (GL_VENDOR=Disabled) is an environment/IT problem - the app now degrades gracefully instead of crashing, live verification on that laptop pending; the storage-quota warning on the same laptop is the separate known issue, still open. PLATFORM_VERSION V155.

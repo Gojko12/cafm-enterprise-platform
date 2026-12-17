@@ -35,6 +35,16 @@ import { useBimDeepLinks } from "./bim/useBimDeepLinks";
 import { pickAtModel } from "./bim/bim-scene-helpers";
 
 
+// V155 (Section 204): plain-canvas WebGL probe - false when no webgl2/webgl context can be created (GL_VENDOR=Disabled case).
+export function probeWebglSupport(doc: Document = document): boolean {
+  try {
+    const probe = doc.createElement("canvas");
+    return !!(probe.getContext("webgl2") || probe.getContext("webgl"));
+  } catch {
+    return false;
+  }
+}
+
 export function BIMViewer() {
   const { data, setData } = useCafmStore();
   const { permissions, profile } = useActiveUserPermissions();
@@ -69,6 +79,8 @@ export function BIMViewer() {
   const [measureMode, setMeasureMode] = useState(false);
   const [measurePoints, setMeasurePoints] = useState<THREE.Vector3[]>([]);
   const [pinsOn, setPinsOn] = useState(false);
+  // V155 (Section 204): WebGL probe-first guard - set when the browser cannot create a context.
+  const [webglUnavailable, setWebglUnavailable] = useState(false);
   const [fastJobLocation, setFastJobLocation] = useState<{ bl_id: string; levelName: string; roomCode: string } | null>(null);
   const [statusColorVisibility, setStatusColorVisibility] = useState<StatusColorVisibility>({ ...DEFAULT_STATUS_COLOR_VISIBILITY });
   const [disciplineVisibility, setDisciplineVisibility] = useState<DisciplineVisibility>({ ...DEFAULT_DISCIPLINE_VISIBILITY });
@@ -127,7 +139,16 @@ export function BIMViewer() {
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    // V155 (Section 204): probe BEFORE creating any THREE object - with hardware acceleration
+    // off, the WebGLRenderer constructor throws in the commit phase and kills the whole app.
+    if (!probeWebglSupport()) { setWebglUnavailable(true); return; }
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+    } catch {
+      setWebglUnavailable(true);
+      return; // nothing was created - no cleanup references half-built objects
+    }
     renderer.setPixelRatio(window.devicePixelRatio);
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.localClippingEnabled = true;
@@ -588,7 +609,16 @@ export function BIMViewer() {
       <div className="flex-1 flex gap-3 p-3 overflow-hidden">
         {/* 3D Viewport */}
         <div className="flex-1 relative rounded-lg border border-gray-300 overflow-hidden shadow-lg bg-gray-900">
+          {webglUnavailable ? (
+            <div role="alert" className="absolute inset-0 flex items-center justify-center p-6 text-rose-900">
+              <div className="max-w-md space-y-2 rounded-lg border border-rose-300 bg-rose-50 p-4">
+                <h2 className="text-sm font-bold">3D viewing is unavailable</h2>
+                <p className="text-xs">WebGL is disabled or unsupported by this browser/GPU, so the 3D model cannot be rendered. All other modules keep working. Ask IT to enable hardware acceleration (check chrome://gpu), or use another device.</p>
+              </div>
+            </div>
+          ) : (
           <div ref={containerRef} className={`absolute inset-0 ${measureMode ? "cursor-crosshair" : ""}`} onPointerDown={onPointerDown} onPointerUp={onPointerUp} />
+          )}
           {status && (
             <div className="absolute inset-0 flex items-center justify-center bg-gray-900/70 text-gray-200 text-sm gap-2 pointer-events-none">
               <Loader2 className="animate-spin" size={18} /> {status}

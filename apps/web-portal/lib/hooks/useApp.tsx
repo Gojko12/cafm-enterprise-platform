@@ -8,6 +8,7 @@ import { resolveActiveProfile } from "@/lib/access-profiles";
 import { SiteContextProvider, useSiteContext } from "@/lib/contexts/SiteContext";
 import { CafmStoreProvider, useCafmStore } from "@/lib/cafm-store";
 import { PmAutoGenerationAgent } from "@/components/modules/PmAutoGenerationAgent";
+import { ChunkRecovery } from "@/components/common/ChunkRecovery";
 import type { Building, Floor, Room } from "@cafm/shared-schema";
 
 export interface AppContextType {
@@ -33,7 +34,8 @@ export const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   // V153 (Section 202): piggyback unattended PM generation agent, inside CafmStoreProvider.
-  return <SiteContextProvider><CafmStoreProvider><PmAutoGenerationAgent /><ScopedAppProvider>{children}</ScopedAppProvider></CafmStoreProvider></SiteContextProvider>;
+  // V155 (Section 204): one-time chunk-recovery listener (stale bundle after a deploy).
+  return <SiteContextProvider><CafmStoreProvider><PmAutoGenerationAgent /><ChunkRecovery /><ScopedAppProvider>{children}</ScopedAppProvider></CafmStoreProvider></SiteContextProvider>;
 }
 
 function ScopedAppProvider({ children }: { children: ReactNode }) {
