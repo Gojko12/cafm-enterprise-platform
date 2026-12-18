@@ -11,6 +11,16 @@ import { resolveGovernanceActor } from "@/lib/governance-actor";
 import { FEATURE_GROUPS, HARD_LOCKED_FEATURES, roleHasPermission } from "@/lib/rbac-matrix";
 import { PERSON_MODULE_CATALOG } from "@/lib/person-modules";
 
+// V156 (Section 205): PM content keys (2 views + 8 tab visibilities + 8 tab edit rights),
+// all DENY-ONLY - rendered two-state Default/Denied, never grantable.
+import { PM_VIEW_CATALOG, PM_TAB_CATALOG, pmViewExceptionKey, pmTabExceptionKey, pmTabEditExceptionKey } from "@/lib/pm-content-access";
+
+const PM_CONTENT_ROWS: Array<{ key: string; label: string }> = [
+  ...PM_VIEW_CATALOG.map((view) => ({ key: pmViewExceptionKey(view.key), label: `View: ${view.label}` })),
+  ...PM_TAB_CATALOG.map((tab) => ({ key: pmTabExceptionKey(tab.key), label: `Tab: ${tab.label}` })),
+  ...PM_TAB_CATALOG.map((tab) => ({ key: pmTabEditExceptionKey(tab.key), label: `Tab read-only: ${tab.label}` })),
+];
+
 /**
  * V66 (Section 116) — brainstorm tab: per-person permission exceptions layered
  * on top of the role defaults. Every person keeps exactly what their roles give
@@ -252,6 +262,30 @@ export function PersonPermissionExceptions({ initialPerson }: { initialPerson?: 
                     </div>
                   );
                   return label;
+                })}
+              </div>
+            </fieldset>
+
+            <fieldset className="rounded border bg-white">
+              <legend className="px-2 text-sm font-semibold">Preventive Maintenance content</legend>
+              <p className="px-3 pb-2 text-xs text-slate-500">
+                View, popup-tab and tab-edit rights inside the PM module (below the module key itself). All 18 keys
+                are deny-only: the default is full access and a grant would bypass the role laws, so no Grant button is shown.
+              </p>
+              <div className="grid gap-2 px-3 pb-3 sm:grid-cols-2">
+                {PM_CONTENT_ROWS.filter((row) => !pq || row.label.toLowerCase().includes(pq) || row.key.toLowerCase().includes(pq)).map((row) => {
+                  const state = stateOf(exceptions, row.key);
+                  return (
+                    <div key={row.key} className="flex items-center justify-between gap-2 rounded border bg-slate-50 px-3 py-2 text-sm">
+                      <span>{row.label}</span>
+                      {state === "removed"
+                        ? <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-800">Denied</span>
+                        : <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500">Default</span>}
+                      <TriStateControl state={state} grantable={false} canEdit={canEdit && !person.isSuperAdmin}
+                        denyLabel="Deny" title="Deny-only key: the default is full access; grants are not possible here"
+                        onSelect={(next) => setKeyState(row.key, next === "default" ? "default" : "removed")} />
+                    </div>
+                  );
                 })}
               </div>
             </fieldset>

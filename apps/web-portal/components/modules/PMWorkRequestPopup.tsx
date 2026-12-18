@@ -11,6 +11,10 @@ import {
 } from "@cafm/shared-schema";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
 import { useApp } from "@/lib/hooks/useApp";
+
+// V156 (Section 205): TABS / STATUS_CHOICES moved to lib/pm-content-access.ts (600-line cap);
+// the popup imports them and enforces pmTab.* visibility + pmTabEdit.* read-only per person.
+import { TABS, STATUS_CHOICES, usePmContentAccess, pmTabKeyForTab, type PmTab, type StatusChoice } from "@/lib/pm-content-access";
 import { setLiveWatch, useActiveUserPermissions, useCafmStore } from "@/lib/cafm-store";
 import { completeChecklistInstances } from "@/lib/checklist-completion";
 import { ChecklistExecutor } from "@/components/modules/ChecklistExecutor";
@@ -49,28 +53,6 @@ import { appendGovernanceLog } from "@/lib/wr-admin-actions";
 import type { GovernanceProof } from "@/lib/wr-governance-types";
 import { AdminOverrideControls } from "./pm/AdminOverrideControls";
 
-const TABS = [
-  "Work request details",
-  "Labor, parts & Completion",
-  "SLA, Costs & KPIs",
-  "Attached Documents",
-  "PM Follow-up",
-  "AuditLog",
-  "Checklist - Smart PM",
-  "Team Alignment & Notices",
-] as const;
-
-const STATUS_CHOICES = [
-  { key: "50", label: "50% Issued", percentage: 50 },
-  { key: "55-access", label: "55% On Hold for Access", percentage: 55, reason: "Access" },
-  { key: "55-labor", label: "55% On Hold for Labor", percentage: 55, reason: "Labor" },
-  { key: "55-parts", label: "55% On Hold for Parts", percentage: 55, reason: "Parts" },
-  { key: "78", label: "78% Technically Completed", percentage: 78 },
-  { key: "27", label: "27% Cancelled", percentage: 27 },
-  { key: "100", label: "100% Completed", percentage: 100 },
-] as const;
-
-type StatusChoice = (typeof STATUS_CHOICES)[number];
 type ChecklistResult = NonNullable<BaseWorkRequest["ChecklistResults"]>[number];
 
 interface PMWorkRequestPopupProps {
@@ -78,7 +60,7 @@ interface PMWorkRequestPopupProps {
   onClose: () => void;
   onNavigate: (workRequestId: string) => void;
   onEscalateToLJ: (workRequest: BaseWorkRequest) => void;
-  initialTab?: (typeof TABS)[number];
+  initialTab?: PmTab;
 }
 
 export function PMWorkRequestPopup({
@@ -97,8 +79,22 @@ export function PMWorkRequestPopup({
   const governanceActor = workRequest.SiteId === activeSiteId ? resolveGovernanceActor(data, activeSiteId, activePerson) : null;
   const canCompletePm = actorCanPmAction(governanceActor, "pmWorkRequests.complete", data.featurePermissionOverrides); const canCancelPm = actorCanPmAction(governanceActor, "pmWorkRequests.cancel", data.featurePermissionOverrides);
   const coordinationItem = useMemo(() => buildCoordinationItems(data, 0).find((entry) => entry.wrId === workRequest.WR_ID), [data, workRequest.WR_ID]);
-  const [activeTab, setActiveTab] = useState<(typeof TABS)[number]>(initialTab);
-  useEffect(() => { setActiveTab(initialTab); }, [initialTab, workRequest.WR_ID]);
+  // V156 (Section 205): pmTab.* visibility - a denied tab is removed from the nav and can
+  // never be active; an initialTab pointing at a denied tab falls back to the first visible one.
+  const { tabs: visibleTabs, isTabEditDenied } = usePmContentAccess();
+  const firstVisibleTab = visibleTabs[0];
+  const resolveVisibleTab = (tab: PmTab) => (visibleTabs.includes(tab) ? tab : firstVisibleTab);
+  const [activeTab, setActiveTab] = useState<PmTab>(resolveVisibleTab(initialTab));
+  useEffect(() => { setActiveTab(resolveVisibleTab(initialTab)); }, [initialTab, workRequest.WR_ID]);
+  useEffect(() => { if (!visibleTabs.includes(activeTab)) setActiveTab(firstVisibleTab); }, [visibleTabs]); // eslint-disable-line react-hooks/exhaustive-deps
+  const activeTabKey = pmTabKeyForTab(activeTab);
+  const activeTabEditDenied = activeTabKey ? isTabEditDenied(activeTabKey) : false;
+  const editDeniedFor = (tab: PmTab) => { const key = pmTabKeyForTab(tab); return key ? isTabEditDenied(key) : false; };
+  const readOnlyAlert = () => { window.alert("This tab is read-only for you."); };
+  const laborDenied = editDeniedFor("Labor, parts & Completion");
+  const documentsDenied = editDeniedFor("Attached Documents");
+  const followUpDenied = editDeniedFor("PM Follow-up");
+  const checklistDenied = editDeniedFor("Checklist - Smart PM");
   const [checklistHistoryOpen, setChecklistHistoryOpen] = useState(true);
   const [historyOpen, setHistoryOpen] = useState(true);
   const [executorOpen, setExecutorOpen] = useState(false);
@@ -187,6 +183,8 @@ export function PMWorkRequestPopup({
     logText?: string,
   ) => {
     if (statusReadOnly) { window.alert("Closed or cancelled work requests are read-only."); return; }
+    // V156 (Section 205) belt-and-braces: no write may pass while the active tab is edit-denied.
+    if (activeTabEditDenied) { window.alert("This tab is read-only for you."); return; }
     const now = new Date().toISOString();
     setData((current) => ({
       ...current,
@@ -216,7 +214,7 @@ export function PMWorkRequestPopup({
   const [closureDraft, setClosureDraft] = useState<ClosureDraft>(emptyClosureDraft);
   const [closureMessage, setClosureMessage] = useState("");
   const commitClosureDraft = () => {
-    if (statusReadOnly || !canUpdatePms || !hasClosureSelection(closureDraft)) return false;
+    if (statusReadOnly || activeTabEditDenied || !canUpdatePms || !hasClosureSelection(closureDraft)) return false;
     setData((current) => applyClosureRequirements(current, workRequest, closureDraft, actorName, true));
     setClosureDraft(emptyClosureDraft());
     return true;
@@ -432,6 +430,7 @@ export function PMWorkRequestPopup({
 
   const addFollowUp = () => {
     if (statusReadOnly) { window.alert("Closed or cancelled work requests are read-only."); return; }
+    if (followUpDenied) { window.alert("This tab is read-only for you."); return; }
     if (!permissions?.canOpenFollowUpFJ) { window.alert("Permission required to create a follow-up FJ."); return; }
     const result = createFollowUpFastJob(data, workRequest, {
       description: fastJobDescription, urgency: fastJobUrgency, stepId: fastJobStep,
@@ -515,7 +514,7 @@ export function PMWorkRequestPopup({
         </header>
         <FieldUpdateBadges wr={workRequest} />
         <nav aria-label="WR detail tabs" className="flex shrink-0 gap-1 border-b bg-white px-3 pt-2">
-          {TABS.map((tab) => (
+          {visibleTabs.map((tab) => (
             <button type="button" key={tab} role="tab" aria-label={tab} title={tab} aria-selected={activeTab === tab}
               onClick={() => setActiveTab(tab)}
               className={`flex min-w-0 flex-1 items-center justify-center gap-1 rounded-t-md border px-3 py-2 text-xs font-medium whitespace-nowrap ${activeTab === tab
@@ -535,7 +534,7 @@ export function PMWorkRequestPopup({
             current={workRequest.Percentage} choices={[[50, "Issued"], [55, "On Hold for Access"], [78, "Technically Completed"]]} onSubmit={reactivate} /> : null}
           <PMFreezeBanner workRequest={workRequest} activeFreezes={wrFreezes} allFreezes={data.locationFreezes ?? []} />
           <PmSuspensionBanner workRequest={workRequest} equipment={equipment} schedules={data.schedules} />
-          {activeTab === "Work request details" && <PMDetailsPanel workRequest={workRequest} renderGroup={renderGroup} renderField={renderField} equipment={equipment} setInstallation={setInstallation} blueprint={blueprint} />}
+          {activeTab === "Work request details" && <PMDetailsPanel workRequest={workRequest} renderGroup={renderGroup} renderField={renderField} equipment={equipment} setInstallation={editDeniedFor("Work request details") ? readOnlyAlert : setInstallation} blueprint={blueprint} />}
           {activeTab === "Work request details" && <PmRegulatoryReferences references={workRequest.regulatoryReferences ?? blueprint?.regulatoryReferences} />}
           {activeTab === "Work request details" && <PmRestorePanel workRequest={workRequest} />}
 
@@ -543,12 +542,12 @@ export function PMWorkRequestPopup({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h3 className="font-semibold">WR ID: {workRequest.WR_ID}</h3>
               {terminalReadOnly && <span className="rounded-full bg-slate-100 px-2 py-1 text-xs text-slate-600">Read-only · labor history retained</span>}
-              <button type="button" disabled={terminalReadOnly} onClick={() => setAssignModalOpen(true)}
+              <button type="button" disabled={terminalReadOnly || laborDenied} onClick={() => setAssignModalOpen(true)}
                 className="rounded bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-40">
                 Assign Craftperson
               </button>
             </div>
-            <fieldset disabled={terminalReadOnly}><WorkRequestLabor wr={workRequest} people={data.craftspeople} absences={data.craftpersonAbsences} freezes={data.locationFreezes} update={updateWorkRequest} onClose={onClose} activePerson={activePerson} actorRole={currentRole} canOverride={!!permissions?.canOverwriteLaborTime} /></fieldset>
+            <fieldset disabled={terminalReadOnly || laborDenied}><WorkRequestLabor wr={workRequest} people={data.craftspeople} absences={data.craftpersonAbsences} freezes={data.locationFreezes} update={updateWorkRequest} onClose={onClose} activePerson={activePerson} actorRole={currentRole} canOverride={!!permissions?.canOverwriteLaborTime} /></fieldset>
             <PMStatusActionBar workRequest={workRequest} permissions={permissions} terminalReadOnly={statusReadOnly} canCompletePm={canCompletePm} canCancelPm={canCancelPm}
               onApply={applyStatusByPercentage} onCancel={cancelWorkRequest} />
             {closureBox}
@@ -562,16 +561,16 @@ export function PMWorkRequestPopup({
             </div>
           </div>}
 
-          {activeTab === "SLA, Costs & KPIs" && <PMKpiAndSlaPanel workRequest={workRequest} craftspeople={data.craftspeople} updateWorkRequest={updateWorkRequest} actorName={actorName} checklistTotal={checklistProgress.total} checklistCompleted={checklistProgress.completed} unfavourableCount={unfavourableCount} followUpCount={linkedFastJobs.length} />}
+          {activeTab === "SLA, Costs & KPIs" && <PMKpiAndSlaPanel workRequest={workRequest} craftspeople={data.craftspeople} updateWorkRequest={editDeniedFor("SLA, Costs & KPIs") ? readOnlyAlert : updateWorkRequest} actorName={actorName} checklistTotal={checklistProgress.total} checklistCompleted={checklistProgress.completed} unfavourableCount={unfavourableCount} followUpCount={linkedFastJobs.length} />}
 
-          {activeTab === "Attached Documents" && <PMDocumentsPanel workRequest={workRequest} updateWorkRequest={updateWorkRequest} actorName={actorName} addDocument={addDocument} removeDocument={removeDocument} documentFilter={documentFilter} setDocumentFilter={setDocumentFilter} />}
+          {activeTab === "Attached Documents" && <PMDocumentsPanel workRequest={workRequest} updateWorkRequest={documentsDenied ? readOnlyAlert : updateWorkRequest} actorName={actorName} addDocument={documentsDenied ? readOnlyAlert : addDocument} removeDocument={documentsDenied ? readOnlyAlert : removeDocument} documentFilter={documentFilter} setDocumentFilter={setDocumentFilter} />}
 
           {activeTab === "Team Alignment & Notices" && <PMStakeholderAlignmentSection coordinationItem={coordinationItem} closureBox={closureBox} />}
-          {activeTab === "PM Follow-up" && <PMFollowUpPanel canOpenFollowUpFJ={permissions?.canOpenFollowUpFJ} fastJobDescription={fastJobDescription} setFastJobDescription={setFastJobDescription} fastJobUrgency={fastJobUrgency} setFastJobUrgency={setFastJobUrgency} addFollowUp={addFollowUp} followUpFilter={followUpFilter} setFollowUpFilter={setFollowUpFilter} fastJobStep={fastJobStep} setFastJobStep={setFastJobStep} checklistSteps={checklistSteps} linkedFastJobs={linkedFastJobs} linkedLongJobs={linkedLongJobs} onNavigate={onNavigate} onEscalateToLJ={onEscalateToLJ} />}
+          {activeTab === "PM Follow-up" && <PMFollowUpPanel canOpenFollowUpFJ={permissions?.canOpenFollowUpFJ} fastJobDescription={fastJobDescription} setFastJobDescription={setFastJobDescription} fastJobUrgency={fastJobUrgency} setFastJobUrgency={setFastJobUrgency} addFollowUp={followUpDenied ? readOnlyAlert : addFollowUp} followUpFilter={followUpFilter} setFollowUpFilter={setFollowUpFilter} fastJobStep={fastJobStep} setFastJobStep={setFastJobStep} checklistSteps={checklistSteps} linkedFastJobs={linkedFastJobs} linkedLongJobs={linkedLongJobs} onNavigate={onNavigate} onEscalateToLJ={onEscalateToLJ} />}
 
           {activeTab === "AuditLog" && <PMAuditLogPanel workRequest={workRequest} auditRows={auditRows} />}
 
-          {activeTab === "Checklist - Smart PM" && <PMSmartChecklistPanel canChangeIssuedWRChecklist={permissions?.canChangeIssuedWRChecklist} isSiteAdmin={!!profile?.isSiteAdmin || !!profile?.isSuperAdmin} actorName={actorName} checklistStandard={checklistStandard} updateWorkRequest={updateWorkRequest} blueprints={data.blueprints} workRequest={workRequest} blueprint={blueprint} checklistSteps={checklistSteps} setExecutorOpen={setExecutorOpen} stepFilter={stepFilter} setStepFilter={setStepFilter} stepCompletionFilter={stepCompletionFilter} setStepCompletionFilter={setStepCompletionFilter} />}
+          {activeTab === "Checklist - Smart PM" && <PMSmartChecklistPanel canChangeIssuedWRChecklist={permissions?.canChangeIssuedWRChecklist} isSiteAdmin={!!profile?.isSiteAdmin || !!profile?.isSuperAdmin} actorName={actorName} checklistStandard={checklistStandard} updateWorkRequest={checklistDenied ? readOnlyAlert : updateWorkRequest} blueprints={data.blueprints} workRequest={workRequest} blueprint={blueprint} checklistSteps={checklistSteps} setExecutorOpen={checklistDenied ? readOnlyAlert : setExecutorOpen} stepFilter={stepFilter} setStepFilter={setStepFilter} stepCompletionFilter={stepCompletionFilter} setStepCompletionFilter={setStepCompletionFilter} />}
         </main>
 
         <PMHistoryFooter historyOpen={historyOpen} setHistoryOpen={setHistoryOpen} historyFilter={historyFilter} setHistoryFilter={setHistoryFilter} message={message} setMessage={setMessage} addComment={addComment} visibleHistory={visibleHistory} editingComment={editingComment} setEditingComment={setEditingComment} commentDraft={commentDraft} setCommentDraft={setCommentDraft} saveCommentEdit={saveCommentEdit} actorId={actorId} checklistHistoryOpen={checklistHistoryOpen} setChecklistHistoryOpen={setChecklistHistoryOpen} historyFilters={historyFilters} setHistoryFilters={setHistoryFilters} checklistHistory={checklistHistory} />
