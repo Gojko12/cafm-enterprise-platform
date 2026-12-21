@@ -2,18 +2,18 @@
 
 import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
-import { logChecklistCorrections, LEGACY_SITE_ALIAS } from "@cafm/shared-schema";
+import { logChecklistCorrections } from "@cafm/shared-schema";
 import type { SiteId } from "@cafm/shared-schema";
 import { ensureFjSurveys } from "./fj-satisfaction";
 import type { DemoData } from "./cafm-data";
-import { seedAccessProfiles } from "./access-profiles";
-import { ahuTemplate } from "./equipment-inspection";
+import { usePortalCache } from "./use-portal-cache";
+import { clearPortalCache } from "./portal-cache";
 import { reconcileAssurance } from "./assurance-workflow";
 import { migratePmState } from "./pm-orders";
-import { mergeRemoteState, mergeUserEdits, stampChangedWorkRequests } from "./state-merge";
+import { mergeRemoteState, mergeUserEdits } from "./state-merge";
 import { migrateWorkRequestIdsTo10Digits } from "./wr-id-migration";
 import { SyncControlAlerts } from "@/components/common/SyncControlAlerts";
-import { STORAGE_KEY, PENDING_KEY, BASE_KEY } from "./sync-control";
+import { isReloading } from "./sync-control";
 import { applyDeltaToState, deltaIsComplete, type StateDelta } from "./sync-delta-read";
 import type { GovernanceProof } from "./wr-governance-types";
 import { stateRequest, StateRequestError } from "./cafm-state-request";
@@ -25,9 +25,8 @@ import { ConflictBackoff, isConflictError } from "./conflict-backoff";
 // V133 (Section 182): push visibility lines + the 409 rebase - see the two modules.
 import { pushFinish, pushOk, pushStart } from "./push-visibility";
 import { applyConflictRebase } from "./conflict-rebase";
-import { normalizeServerState, pruneLegacyBackups } from "./cafm-store-helpers";
+import { normalizeServerState, prepareUserEdit } from "./cafm-store-helpers";
 import { databaseRejectionReason, permanentPushFailure, staleSaveEscalation } from "./stuck-change";
-import { appendChangeLog, diffChangeLog } from "./change-log";
 import { StuckChangeAlert } from "@/components/common/StuckChangeAlert";
 import { resolveGovernanceActor } from "./governance-actor";
 import { demoResetEnabled } from "./feature-flags";
@@ -43,29 +42,8 @@ export function setLiveWatch(active: boolean): void {
 export type { DemoData, ExtractedDesk, TradeRoleMapping, SiteRoleMapping } from "./cafm-data";
 
 export { ASSIGNMENT_ROLES, TRADE_ASSIGNMENT_ROLES, SITE_ASSIGNMENT_ROLES, ROLE_LABELS, seedSiteData } from "./demo-seed";
-import { scopeData, withAccessProfileDefaults, seedData, SITE_ASSIGNMENT_ROLES, TRADE_ASSIGNMENT_ROLES } from "./demo-seed";
-const LEGACY_STORAGE_KEYS = ["cafm-demo-data-v23", "cafm-demo-data-v22", "cafm-demo-data-v21", "cafm-demo-data-v20", "cafm-demo-data-v19", "cafm-demo-data-v16", "cafm-demo-data-v15", "cafm-demo-data-v14", "cafm-demo-data-v13", "cafm-demo-data-v12", "cafm-demo-data-v11", "cafm-demo-data-v10", "cafm-demo-data-v9", "cafm-demo-data-v8", "cafm-demo-data-v7", "cafm-demo-data-v6", "cafm-demo-data-v5", "cafm-demo-data-v4", "cafm-demo-data-v3", "cafm-demo-data-v2", "cafm-demo-data-v1"];
-// STORAGE_KEY / PENDING_KEY / BASE_KEY live in ./sync-control (V127 Section 176).
-function safeStorageSet(key: string, value: string, site: SiteId): boolean {
-  const storage = window.localStorage;
-  try { storage.setItem(key, value); return true; }
-  catch (error) {
-    if (!(error instanceof DOMException) || (error.name !== "QuotaExceededError" && error.name !== "NS_ERROR_DOM_QUOTA_REACHED")) throw error;
-    pruneLegacyBackups(storage);
-    for (let index = storage.length - 1; index >= 0; index--) {
-      const candidate = storage.key(index);
-      const match = candidate?.match(/^cafm-demo-data-v\d+:(.+)$/);
-      if (candidate && match && match[1] !== site && match[1] !== LEGACY_SITE_ALIAS[site] &&
-          !storage.getItem(`${PENDING_KEY}:${match[1]}`)) storage.removeItem(candidate);
-    }
-    try { storage.setItem(key, value); return true; }
-    catch (retryError) {
-      if (!(retryError instanceof DOMException) || (retryError.name !== "QuotaExceededError" && retryError.name !== "NS_ERROR_DOM_QUOTA_REACHED")) throw retryError;
-      console.warn("Browser storage quota exceeded after cleanup; server sync remains active.", key);
-      return false;
-    }
-  }
-}
+import { scopeData, seedData } from "./demo-seed";
+
 interface Store {
   data: DemoData;
   setData: React.Dispatch<React.SetStateAction<DemoData>>;
@@ -91,21 +69,14 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
   personRef.current = person;
   const actorIdRef = useRef(person);
   actorIdRef.current = resolveGovernanceActor(data, site, person)?.id ?? person;
-  const storageKey = `${STORAGE_KEY}:${site}`;
-  const pendingKey = `${PENDING_KEY}:${site}`;
-  const baseKey = `${BASE_KEY}:${site}`;
+  const cache = usePortalCache(site);
   const [ready, setReady] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   // V54 (Section 104): a permanently rejected push pauses saving until the user discards.
   const [stuckChange, setStuckChange] = useState<string | null>(null);
-  const [legacyBackup, setLegacyBackup] = useState(false);
-  const [cacheWarning, setCacheWarning] = useState(false);
   const [alertsMuted, setAlertsMutedState] = useState(false);
   useEffect(() => { try { setAlertsMutedState(window.localStorage.getItem(ALERTS_MUTED_KEY) === "1"); } catch { /* private mode: alerts stay audible */ } }, []);
   const setAlertsMuted = (muted: boolean) => { setAlertsMutedState(muted); try { window.localStorage.setItem(ALERTS_MUTED_KEY, muted ? "1" : "0"); } catch { /* storage unavailable: session-only mute */ } };
-  const legacyPendingSnapshot = useRef<{ snapshot: string; pending: unknown; base: string | null } | null>(null);
-  const previousSnapshot = useRef<DemoData | null>(null);
-  const cachedSnapshot = useRef("");
   const revision = useRef(0);
   const acknowledged = useRef("");
   const current = useRef(data);
@@ -124,203 +95,92 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
   const conflictBackoff = useRef(new ConflictBackoff());
   const pushTimer = useRef<number | null>(null);
   const schedulePush = useRef<(delay?: number) => void>(() => {});
-  current.current = data;
+  const discarding = useRef(false);
+
+  // Capture the data and its own synchronization metadata in the same turn,
+  // before awaiting any browser I/O. Optimistic imports bypass this until ACK.
+  function publish(value: DemoData) {
+    if (discarding.current || isReloading(site)) return;
+    const next = ensureFjSurveys(value);
+    current.current = next;
+    setData(next);
+    return cache.persist(next, knownRevision.current ? revision.current : null, hasUnsavedUserEditsRef.current ? {
+      revision: revision.current, userEdits: true, actorId: pendingActor.current,
+      dirtyWrIds: [...dirtyWrIdsRef.current], dirtyFields: [...dirtyFieldsRef.current],
+    } : null);
+  }
 
   useEffect(() => {
     let active = true;
     async function initialize() {
-      let savedKey: string | undefined;
-      try {
-      pruneLegacyBackups(localStorage);
-      const legacySite = LEGACY_SITE_ALIAS[site];
-      const candidates = [storageKey, ...LEGACY_STORAGE_KEYS.flatMap((key) => [`${key}:${site}`, ...(legacySite ? [`${key}:${legacySite}`] : []), key])];
-      let saved: string | null = null;
-      for (const key of candidates) {
-        const value = localStorage.getItem(key);
-        if (value !== null && (key === storageKey || value)) { savedKey = key; saved = value; break; }
-      }
-      let initial = scopeData(seedData(), site);
-      const baseText = localStorage.getItem(baseKey);
-      if (baseText) {
-        const base: unknown = JSON.parse(baseText);
-        if (!base || typeof base !== "object" || !("revision" in base) || !Number.isInteger(base.revision) ||
-            typeof base.revision !== "number" || base.revision < 0) {
-          throw new Error("Stored synchronization baseline has an invalid format.");
-        }
-        revision.current = base.revision;
-        knownRevision.current = true;
-      }
-      if (saved) {
-        const parsed: unknown = JSON.parse(saved);
-        const defaults = seedData();
-        if (!parsed || typeof parsed !== "object" ||
-            !["buildings", "floors", "rooms", "equipment", "blueprints", "schedules", "workRequests"].every((key) => Array.isArray((parsed as Record<string, unknown>)[key])) ||
-            (("users" in parsed) && !Array.isArray((parsed as Record<string, unknown>).users)) ||
-            (("tradeRoleMappings" in parsed) && !Array.isArray((parsed as Record<string, unknown>).tradeRoleMappings)) ||
-            (("siteRoleMappings" in parsed) && !Array.isArray((parsed as Record<string, unknown>).siteRoleMappings)) ||
-            (("siteRoleAssignments" in parsed) && !Array.isArray((parsed as Record<string, unknown>).siteRoleAssignments)) ||
-            (("sites" in parsed) && !Array.isArray((parsed as Record<string, unknown>).sites)) ||
-            (("desks" in parsed) && !Array.isArray((parsed as Record<string, unknown>).desks)) ||
-            (("locationFreezes" in parsed) && !Array.isArray((parsed as Record<string, unknown>).locationFreezes)) ||
-            (("craftspeople" in parsed) && !Array.isArray((parsed as Record<string, unknown>).craftspeople))) {
-          throw new Error("Stored demo data has an invalid format.");
-        }
-        const savedData = parsed as Partial<DemoData>;
-        const siteRoleMappings = savedData.siteRoleMappings ?? defaults.siteRoleMappings.map((site) => {
-          const legacy = savedData.tradeRoleMappings?.find((mapping) => mapping.SiteId === site.SiteId);
-          return legacy ? { ...site, assignments: { ...site.assignments,
-            ...Object.fromEntries(SITE_ASSIGNMENT_ROLES.filter((role) => legacy.assignments[role] !== undefined)
-              .map((role) => [role, legacy.assignments[role]])) } } : site;
-        });
-        const tradeRoleMappings = savedData.tradeRoleMappings?.map((mapping) => ({
-          ...mapping, assignments: Object.fromEntries(TRADE_ASSIGNMENT_ROLES
-            .filter((role) => mapping.assignments[role] !== undefined)
-            .map((role) => [role, mapping.assignments[role]])),
-        })) ?? defaults.tradeRoleMappings;
-        initial = scopeData(migrateWorkRequestIdsTo10Digits(withAccessProfileDefaults({ ...defaults, suppressedPmOccurrences: [], auditCampaigns: [], auditFindings: [], auditInspections: [], auditTemplates: [], auditAssurance: { checkpointTemplates: [ahuTemplate], equipmentInspections: [] }, ...savedData, roleDefinitions: savedData.roleDefinitions, locationFreezes: savedData.locationFreezes ?? [], craftpersonAbsences: savedData.craftpersonAbsences ?? [], tradeRoleMappings, siteRoleMappings,
-          siteRoleAssignments: savedData.siteRoleAssignments ?? defaults.siteRoleAssignments,
-          craftspeople: savedData.craftspeople ?? defaults.craftspeople,
-          userAccessProfiles: savedData.userAccessProfiles ?? seedAccessProfiles([site], savedData.craftspeople ?? defaults.craftspeople, savedData.users ?? defaults.users) } as DemoData, site)), site);
-      }
-      const savedPendingText = localStorage.getItem(pendingKey);
-      const savedPending: unknown = savedPendingText ? JSON.parse(savedPendingText) : null;
-      if (saved && savedPending && typeof savedPending === "object" && !("userEdits" in savedPending)) {
-        legacyPendingSnapshot.current = { snapshot: saved, pending: savedPending, base: baseText };
-        localStorage.removeItem(pendingKey);
-        setLegacyBackup(true);
-      }
-      if (savedPending && typeof savedPending === "object" && "userEdits" in savedPending && savedPending.userEdits === true) {
-        if (!("revision" in savedPending) || typeof savedPending.revision !== "number" || !Number.isInteger(savedPending.revision) || savedPending.revision < 0 ||
-            !("dirtyWrIds" in savedPending) || !Array.isArray(savedPending.dirtyWrIds) || !savedPending.dirtyWrIds.every((id: unknown) => typeof id === "string") ||
-            !("dirtyFields" in savedPending) || !Array.isArray(savedPending.dirtyFields) || !savedPending.dirtyFields.every((field: unknown) => typeof field === "string")) {
-          throw new Error("Stored pending synchronization data has an invalid format.");
-        }
-        dirtyWrIdsRef.current = new Set(savedPending.dirtyWrIds);
-        dirtyFieldsRef.current = new Set(savedPending.dirtyFields);
+      const local = await cache.restore();
+      if (!active) return;
+      let initial = local.data ?? current.current;
+      revision.current = local.revision ?? 0;
+      knownRevision.current = local.revision !== null;
+      if (local.pending) {
+        dirtyWrIdsRef.current = new Set(local.pending.dirtyWrIds);
+        dirtyFieldsRef.current = new Set(local.pending.dirtyFields);
         hasUnsavedUserEditsRef.current = true;
-        pendingActor.current = "actorId" in savedPending && typeof savedPending.actorId === "string" ? savedPending.actorId : actorIdRef.current;
+        pendingActor.current = local.pending.actorId ?? actorIdRef.current;
       }
       try {
         const remote = await stateRequest(site, personRef.current, "GET");
-        if (remote.state !== null && (!remote.state || typeof remote.state !== "object" ||
-            !("workRequests" in remote.state) || !Array.isArray(remote.state.workRequests))) {
-          throw new Error("Invalid server state.");
-        }
-        const pendingText = localStorage.getItem(pendingKey);
-        const pending: unknown = pendingText ? JSON.parse(pendingText) : null;
-        if (pending !== null && (!pending || typeof pending !== "object" || !("revision" in pending) ||
-            typeof pending.revision !== "number" || !Number.isInteger(pending.revision) || pending.revision < 0)) {
-          throw new Error("Stored pending synchronization data has an invalid format.");
+        if (!active || isReloading(site)) return;
+        if (remote.state !== null) {
+          if (!remote.state || typeof remote.state !== "object" || !("workRequests" in remote.state) ||
+              !Array.isArray(remote.state.workRequests)) throw new Error("Invalid server state.");
+          const server = normalizeServerState(remote.state as DemoData, site);
+          acknowledged.current = JSON.stringify(server);
+          if (!local.pending) initial = server;
+          else if (local.revision !== remote.revision) {
+            initial = mergeUserEdits(initial, server, dirtyWrIdsRef.current, dirtyFieldsRef.current);
+          }
         }
         revision.current = remote.revision;
         knownRevision.current = true;
-        if (hasUnsavedUserEditsRef.current && pending && typeof pending === "object" && "revision" in pending && pending.revision !== remote.revision) {
-          // Keep local edits but merge newer server records; the next sync pushes the merged result.
-          const normalizedRemote = remote.state ? normalizeServerState(remote.state as DemoData, site) : null;
-          if (normalizedRemote) initial = mergeUserEdits(initial, normalizedRemote, dirtyWrIdsRef.current, dirtyFieldsRef.current);
-          acknowledged.current = normalizedRemote ? JSON.stringify(normalizedRemote) : "";
-        } else if (hasUnsavedUserEditsRef.current && pending && typeof pending === "object" && "revision" in pending && pending.revision === remote.revision) {
-          const normalizedRemote = remote.state ? normalizeServerState(remote.state as DemoData, site) : null;
-          acknowledged.current = normalizedRemote ? JSON.stringify(normalizedRemote) : "";
-        } else if (remote.state !== null) {
-          if (!remote.state || typeof remote.state !== "object" || !("workRequests" in remote.state) || !Array.isArray(remote.state.workRequests)) {
-            throw new Error("Invalid server state.");
-          }
-          initial = normalizeServerState(remote.state as DemoData, site);
-          acknowledged.current = JSON.stringify(initial);
-        }
         connected.current = true;
-        if (!blocked.current) safeStorageSet(baseKey, JSON.stringify({ revision: revision.current }), site);
       } catch (error) {
+        if (!active || isReloading(site)) return;
         setSyncError(error instanceof Error ? error.message : "Could not load server state.");
       }
-      if (!active) return;
-      initial = ensureFjSurveys(initial);
-      current.current = initial;
-      setData(initial);
+      // Reading a draft in a second tab must not take ownership of it.
+      // Only a server refresh or a rebase needs another write here.
+      if (connected.current && (!local.pending || local.revision !== revision.current)) void publish(initial);
+      else if (local.data) {
+        current.current = ensureFjSurveys(initial);
+        setData(current.current);
+      }
       initialized.current = true;
       setReady(true);
-      } catch (error) {
-        console.warn("Could not hydrate demo data; resetting the local cache.", error);
-        try {
-          [storageKey, baseKey, pendingKey, `cafm-wr-watermark:${site}`, ...(savedKey ? [savedKey] : [])]
-            .forEach((key) => localStorage.removeItem(key));
-        } catch (storageError) { console.warn("Could not clear the local CAFM cache.", storageError); }
-        if (active) {
-          const fallback = scopeData(seedData(), site);
-          revision.current = 0;
-          acknowledged.current = "";
-          knownRevision.current = false;
-          connected.current = false;
-          dirtyWrIdsRef.current.clear();
-          dirtyFieldsRef.current.clear();
-          hasUnsavedUserEditsRef.current = false;
-          current.current = fallback;
-          setData(fallback);
-          initialized.current = true;
-          setSyncError("Local cache was corrupt and has been reset. Reconnect to reload server data.");
-          setReady(true);
-        }
-      }
     }
     void initialize();
     return () => { active = false; };
-  }, [site, storageKey, pendingKey, baseKey]);
-
-  useEffect(() => {
-    if (!ready) return;
-    const next = ensureFjSurveys(data);
-    if (next !== data) setData(next);
-  }, [data, ready]);
-
-  useEffect(() => {
-    if (!ready) return;
-    try {
-      const serialized = JSON.stringify(data);
-      const saved = safeStorageSet(storageKey, serialized, site);
-      cachedSnapshot.current = saved ? serialized : "";
-      let pendingSaved = true;
-      if (saved && hasUnsavedUserEditsRef.current) {
-        pendingSaved = safeStorageSet(pendingKey, JSON.stringify({ revision: revision.current, userEdits: true, actorId: pendingActor.current, dirtyWrIds: [...dirtyWrIdsRef.current], dirtyFields: [...dirtyFieldsRef.current] }), site);
-      }
-      if (!saved || !pendingSaved) localStorage.removeItem(pendingKey);
-      setCacheWarning(!saved || !pendingSaved);
-    } catch (error) {
-      console.error("Could not save demo data", error);
-      setSyncError("Could not save demo data to local storage.");
-    }
-  }, [data, ready, storageKey, pendingKey, site]);
+  }, [site]);
 
   useEffect(() => {
     if (!ready) return;
     let active = true;
     async function sync() {
-      if (!initialized.current || busy.current || blocked.current) return;
+      if (!active || !initialized.current || busy.current || blocked.current || discarding.current || isReloading(site)) return;
       busy.current = true;
       try {
         if (!connected.current) {
-          // Stage C: offer the known revision; an `unchanged` envelope skips the full download.
-          const remote = await stateRequest(site, personRef.current, "GET", undefined, undefined, knownRevision.current ? revision.current : undefined);
+          // A recovered draft is not an acknowledged baseline for delta pushes.
+          const known = knownRevision.current && acknowledged.current ? revision.current : undefined;
+          const remote = await stateRequest(site, personRef.current, "GET", undefined, undefined, known);
+          if (!active || discarding.current) return;
           if (remote.state !== null && (!remote.state || typeof remote.state !== "object" ||
               !("workRequests" in remote.state) || !Array.isArray(remote.state.workRequests))) {
             throw new Error("Invalid server state.");
           }
-          const pendingText = localStorage.getItem(pendingKey);
-          let pending: unknown = null;
-          try { pending = pendingText ? JSON.parse(pendingText) : null; } catch { pending = null; }
-          if (pending !== null && (!pending || typeof pending !== "object" || !("revision" in pending) ||
-              typeof pending.revision !== "number" || !Number.isInteger(pending.revision) || pending.revision < 0)) {
-            localStorage.removeItem(pendingKey);
-            pending = null;
-          }
           const normalizedRemote = remote.state ? normalizeServerState(remote.state as DemoData, site) : null;
           const diverged = (hasUnsavedUserEditsRef.current && revision.current !== remote.revision) ||
             (offlineEdits.current && (!knownRevision.current || revision.current !== remote.revision));
+          let recovered = current.current;
           if (diverged && normalizedRemote) {
             // Auto-heal + V133: no baseline on the rebase path - concurrent changes merge (server-wins Attachments union, dirty-WR kept), never throw.
-            const merged = mergeUserEdits(current.current, normalizedRemote, dirtyWrIdsRef.current, dirtyFieldsRef.current);
-            current.current = merged;
-            if (active) setData(merged);
+            recovered = mergeUserEdits(current.current, normalizedRemote, dirtyWrIdsRef.current, dirtyFieldsRef.current);
           }
           revision.current = remote.revision;
           knownRevision.current = true;
@@ -333,22 +193,28 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
               ? ensureFjSurveys(scopeData(migrateWorkRequestIdsTo10Digits(mergeRemoteState(current.current, normalizedRemote, dirtyWrIdsRef.current)), site))
               : normalizedRemote;
             acknowledged.current = JSON.stringify(normalizedRemote);
-            current.current = next;
-            if (active) setData(next);
+            recovered = next;
           }
           connected.current = true;
-          safeStorageSet(baseKey, JSON.stringify({ revision: revision.current }), site);
+          void publish(recovered);
         }
         const snapshot = ensureFjSurveys(migrateWorkRequestIdsTo10Digits(reconcileAssurance(current.current)));
         const sentVersion = editVersion.current;
-        if (snapshot !== current.current) { current.current = snapshot; if (active) setData(snapshot); }
+        if (snapshot !== current.current) void publish(snapshot);
         let outgoing = snapshot;
         let serialized = JSON.stringify(outgoing);
         // V54 (Section 104): while an unsavable change is stuck, pushes and polls pause.
         if (hasUnsavedUserEditsRef.current && !stuckRef.current && serialized !== acknowledged.current) {
           // Merge newer server records before pushing so stale local copies never overwrite them.
           const latest = await stateRequest(site, personRef.current, "GET", undefined, undefined, knownRevision.current ? revision.current : undefined);
+          const staleDraft = !sentVersion && !(await cache.canResumeDraft());
+          if (!active || discarding.current) return;
           if (sentVersion !== editVersion.current) { schedulePush.current(); return; }
+          if (staleDraft) {
+            blocked.current = true;
+            setSyncError("Another tab changed the recovered draft. Refresh this page before continuing.");
+            return;
+          }
           if (latest.state && latest.revision !== revision.current) {
             const remote = normalizeServerState(latest.state as DemoData, site);
             // V133 (Section 182): rebase merge without baseline - auto-heal, never throw here.
@@ -356,7 +222,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
             serialized = JSON.stringify(outgoing);
             revision.current = latest.revision;
             acknowledged.current = JSON.stringify(remote);
-            if (JSON.stringify(current.current) === JSON.stringify(snapshot)) { current.current = outgoing; if (active) setData(outgoing); }
+            if (current.current === snapshot) void publish(outgoing);
           }
           outgoing = scopeData(migrateWorkRequestIdsTo10Digits(outgoing), site);
           serialized = JSON.stringify(outgoing);
@@ -385,8 +251,6 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
           const unchangedDuringSync = JSON.stringify(current.current) === serialized;
           const next = unchangedDuringSync ? savedState :
             mergeUserEdits(current.current, savedState, dirtyWrIdsRef.current, dirtyFieldsRef.current);
-          current.current = next;
-          if (active) setData(next);
           const savedById = new Map(savedState.workRequests.map((wr) => [wr.WR_ID, wr]));
           const currentById = new Map(next.workRequests.map((wr) => [wr.WR_ID, wr]));
           for (const id of dirtyWrIdsRef.current) {
@@ -398,16 +262,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
             dirtyFieldsRef.current.clear();
             dirtyWrIdsRef.current.clear();
           }
-          safeStorageSet(baseKey, JSON.stringify({ revision: revision.current }), site);
-          if (!hasUnsavedUserEditsRef.current) localStorage.removeItem(pendingKey);
-          else if (cachedSnapshot.current === JSON.stringify(current.current)) {
-            if (!safeStorageSet(pendingKey, JSON.stringify({ revision: revision.current, userEdits: true, actorId: pendingActor.current, dirtyWrIds: [...dirtyWrIdsRef.current], dirtyFields: [...dirtyFieldsRef.current] }), site)) {
-              localStorage.removeItem(pendingKey);
-              if (active) setCacheWarning(true);
-            }
-          } else {
-            localStorage.removeItem(pendingKey);
-          }
+          void publish(next);
           pushOk(watch, result.revision);
           } catch (processingError) {
             // V133: save landed but its response could not be processed - UNKNOWN: adopt nothing, re-read next sync, never re-push at the old base.
@@ -422,7 +277,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
             pendingActor.current = null;
             dirtyFieldsRef.current.clear();
             dirtyWrIdsRef.current.clear();
-            localStorage.removeItem(pendingKey);
+            void publish(snapshot);
           }
           const known = knownRevision.current ? revision.current : undefined;
           let result = stuckRef.current ? null
@@ -442,11 +297,10 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
             revision.current = result.revision;
             syncLog("info", isDelta ? "server revision changed, applying delta read" : "server state applied (full)", { from: fromRevision, to: result.revision, bytes: result.bytes, workRequests: next.workRequests.length, ...(isDelta ? { kinds: (result.delta as StateDelta).changedKinds, wrs: (result.delta as StateDelta).changedWrIds.length } : {}), liveWatch: liveWatchCount > 0 });
             acknowledged.current = JSON.stringify(next);
-            safeStorageSet(baseKey, JSON.stringify({ revision: revision.current }), site);
-            current.current = next;
-            if (active) setData(next);
+            if (active) void publish(next);
           }
         }
+        if (active && !discarding.current) cache.retryFailedWrite();
         backoff.reset();
         conflictBackoff.current.reset();
         if (active) setSyncError(null);
@@ -462,7 +316,13 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
             return;
           }
           // V133 (Section 182): rebase onto the fresh server revision; the re-read clears already-landed changes.
-          await applyConflictRebase({ site, person: personRef.current, active, revision, knownRevision, current, acknowledged, dirtyWrIds: dirtyWrIdsRef, dirtyFields: dirtyFieldsRef, hasUnsaved: hasUnsavedUserEditsRef, pendingActor, pendingKey, baseKey, setData, safeStorageSet: (key, value) => safeStorageSet(key, value, site), normalize: normalizeServerState });
+          const beforeRebase = editVersion.current;
+          await applyConflictRebase({
+            site, person: personRef.current, revision, knownRevision, current, acknowledged,
+            stillCurrent: () => active && beforeRebase === editVersion.current && !discarding.current,
+            dirtyWrIds: dirtyWrIdsRef, dirtyFields: dirtyFieldsRef, hasUnsaved: hasUnsavedUserEditsRef,
+            pendingActor, publish, normalize: normalizeServerState,
+          });
           await new Promise((resolve) => window.setTimeout(resolve, delay));
           connected.current = false;
           if (active) { setSyncError(null); schedulePush.current(0); }
@@ -510,28 +370,26 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
       window.removeEventListener("focus", run);
       document.removeEventListener("visibilitychange", run);
     };
-  }, [ready, site, pendingKey, baseKey]);
+  }, [ready, site]);
 
-  // V54 (Section 104): revert to the last saved server state (revision 0 forces a full GET).
-  const discardStuckChanges = () => {
-    stuckRef.current = false;
-    dirtyWrIdsRef.current.clear();
-    dirtyFieldsRef.current.clear();
-    hasUnsavedUserEditsRef.current = false;
-    offlineEdits.current = false;
-    pendingActor.current = null;
-    editVersion.current++;
-    try { localStorage.removeItem(pendingKey); } catch { /* storage unavailable: memory state already cleared */ }
-    setStuckChange(null);
-    setSyncError(null);
-    revision.current = 0;
-    knownRevision.current = false;
-    connected.current = false;
-    schedulePush.current(0);
-  };
+  // Complete the site-scoped discard before navigating. Old writers are
+  // fenced out by the generation saved with the deletion.
+  async function discardStuckChanges() {
+    if (discarding.current) return;
+    discarding.current = true;
+    try {
+      await clearPortalCache(site);
+      cache.allowDiscard();
+      window.location.reload();
+    } catch (error) {
+      discarding.current = false;
+      console.warn("Could not discard the local copy.", error);
+      setSyncError("The local copy could not be cleared. Please retry before reloading.");
+    }
+  }
 
   const commitSnapshot = async (expected: DemoData, next: DemoData, options?: { optimistic?: boolean; forceReset?: boolean; governanceProof?: GovernanceProof }) => {
-    if (!connected.current || blocked.current) throw new Error("Sync is unavailable or has a conflict; resolve it before importing.");
+    if (!connected.current || blocked.current || discarding.current || isReloading(site)) throw new Error("Sync is unavailable or has a conflict; resolve it before importing.");
     if (pendingActor.current && pendingActor.current !== actorIdRef.current) throw new Error("Wait for the previous person's pending changes to sync.");
     // If a background GET sync is in flight, wait for it (up to 5s) instead of failing immediately.
     const waitStart = Date.now();
@@ -548,7 +406,6 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
     busy.current = true;
     let committed = false;
     if (optimistic) {
-      previousSnapshot.current = expected;
       current.current = next;
       setData(next);
     }
@@ -569,29 +426,16 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
         blocked.current = true;
         throw new Error("Changes were saved on the server, but local data changed during the commit. Local edits were retained; resolve the conflict.");
       }
-      current.current = savedState;
-      setData(savedState);
       dirtyWrIdsRef.current.clear();
       dirtyFieldsRef.current.clear();
       hasUnsavedUserEditsRef.current = false;
       pendingActor.current = null;
-      let cacheError: string | null = null;
-      try {
-        const saved = safeStorageSet(storageKey, acknowledged.current, site);
-        cachedSnapshot.current = saved ? acknowledged.current : "";
-        safeStorageSet(baseKey, JSON.stringify({ revision: revision.current }), site);
-        setCacheWarning(!saved);
-        localStorage.removeItem(pendingKey);
-      } catch (error) {
-        blocked.current = true;
-        console.error("Could not cache committed import", error);
-        cacheError = "Changes were saved on the server, but the browser cache could not be updated. Reload before editing.";
-      }
-      setSyncError(cacheError);
+      await publish(savedState);
+      setSyncError(null);
     } catch (error) {
       if (optimistic && !committed) {
         if (JSON.stringify(current.current) === after) {
-          current.current = previousSnapshot.current ?? expected;
+          current.current = expected;
           setData(current.current);
         } else {
           blocked.current = true;
@@ -600,7 +444,6 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
       }
       throw error;
     } finally {
-      previousSnapshot.current = null;
       busy.current = false;
     }
   };
@@ -624,44 +467,27 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
   // V93 (Section 143): discards local pending edits/cache for this site and reloads from the server state.
   const reloadFromServer = () => {
     if (!window.confirm(`Discard this browser's unsaved drafts and reload the saved state from the server? Unsaved changes in this tab will be lost.`)) return;
-    try {
-      [storageKey, baseKey, pendingKey].forEach((key) => window.localStorage.removeItem(key));
-    } catch { /* storage unavailable: the reload still re-hydrates from the server */ }
-    window.location.reload();
+    void discardStuckChanges();
   };
 
   const setUserData: React.Dispatch<React.SetStateAction<DemoData>> = (update) => {
+    if (discarding.current || isReloading(site)) return;
+    if (blocked.current) {
+      setSyncError("Changes are paused. Resolve the synchronization conflict before editing.");
+      return;
+    }
     if (pendingActor.current && pendingActor.current !== actorIdRef.current) {
       setSyncError("Wait for the previous person's pending changes to sync before editing.");
       return;
     }
+    const previous = current.current;
+    const updated = typeof update === "function" ? update(previous) : update;
+    const next = prepareUserEdit(previous, updated, site, personRef.current, dirtyWrIdsRef.current, dirtyFieldsRef.current);
     pendingActor.current = actorIdRef.current;
     hasUnsavedUserEditsRef.current = true;
     editVersion.current++;
     if (!connected.current) offlineEdits.current = true;
-    setData((previous) => {
-      let next = reconcileAssurance(typeof update === "function" ? update(previous) : update);
-      const now = new Date().toISOString();
-      next = { ...next, workRequests: next.workRequests.map((wr) => {
-        const old = previous.workRequests.find((item) => item.WR_ID === wr.WR_ID && item.SiteId === wr.SiteId);
-        return old && old !== wr ? logChecklistCorrections(old, wr, personRef.current, now) : wr;
-      }) };
-      const workRequests = stampChangedWorkRequests(previous.workRequests, next.workRequests);
-      for (const key of Object.keys(next) as (keyof DemoData)[]) {
-        if (JSON.stringify(previous[key]) !== JSON.stringify(next[key])) dirtyFieldsRef.current.add(key);
-      }
-      const previousById = new Map(previous.workRequests.map((wr) => [wr.WR_ID, wr]));
-      for (const wr of next.workRequests) {
-        const old = previousById.get(wr.WR_ID);
-        if (!old || JSON.stringify(old) !== JSON.stringify(wr)) dirtyWrIdsRef.current.add(wr.WR_ID);
-      }
-      const nextIds = new Set(next.workRequests.map((wr) => wr.WR_ID));
-      for (const wr of previous.workRequests) if (!nextIds.has(wr.WR_ID)) dirtyWrIdsRef.current.add(wr.WR_ID);
-      const finalNext = workRequests === next.workRequests ? next : { ...next, workRequests };
-      // V62 (Section 112): record important changes into the change log in the SAME atomic setData.
-      const logEntries = diffChangeLog(previous, finalNext, site, personRef.current, now, finalNext.changeLogSettings);
-      return logEntries.length ? appendChangeLog(finalNext, logEntries) : finalNext;
-    });
+    void publish(next);
     schedulePush.current();
   };
   return <StoreContext.Provider value={{ data, setData: setUserData, reset, reloadFromServer, commitSnapshot, alertsMuted, setAlertsMuted }}>
@@ -670,8 +496,7 @@ function ScopedStoreProvider({ children, site, person }: { children: React.React
       {!!data.pmMigrationNotes?.length && <details className="bg-amber-50 p-2 text-sm text-amber-900"><summary>PM assignment migration notes ({data.pmMigrationNotes.length})</summary>{data.pmMigrationNotes.map((note) => <p key={note}>{note}</p>)}</details>}
       {syncError && <div role="alert" className="bg-red-100 p-2 text-sm text-red-900"><span>State sync: {syncError}</span> <button type="button" onClick={() => setAlertsMuted(true)} className="ml-2 underline font-semibold">Hide alerts</button></div>}
       <SyncControlAlerts site={site} rooms={data.rooms} onHide={() => setAlertsMuted(true)} />
-      {cacheWarning && <div role="alert" className="bg-amber-100 p-2 text-sm text-amber-900"><span>Browser storage is full. Edits remain in memory and will sync to the server, but may be lost if the page closes before synchronization.</span> <button type="button" onClick={() => setAlertsMuted(true)} className="ml-2 underline font-semibold">Hide alerts</button></div>}
-      {legacyBackup && <div role="alert" className="bg-amber-100 p-2 text-sm text-amber-900"><span>An older pending local snapshot is held in memory only and was not automatically synchronized. It will be lost when the site changes or this page closes.</span> <button type="button" onClick={() => setAlertsMuted(true)} className="ml-2 underline font-semibold">Hide alerts</button></div>}
+      {cache.warning && <div role="alert" className="bg-amber-100 p-2 text-sm text-amber-900"><span>{cache.warning}</span> <button type="button" onClick={() => setAlertsMuted(true)} className="ml-2 underline font-semibold">Hide alerts</button></div>}
     </>}
     {ready ? children : <div>Loading saved CAFM data...</div>}
   </StoreContext.Provider>;

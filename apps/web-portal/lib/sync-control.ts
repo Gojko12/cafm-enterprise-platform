@@ -5,6 +5,7 @@
 // and the page re-hydrates from the saved server state. Readonly mode makes
 // POSTs fail locally with the same 409 maintenance message the server sends.
 import type { SiteId } from "@cafm/shared-schema";
+import { cachedReloadEpoch, clearPortalCache } from "./portal-cache";
 
 export type SyncControlMode = "normal" | "readonly" | "reload";
 
@@ -14,16 +15,10 @@ export interface SyncControlInfo {
   message: string;
 }
 
-// Storage prefixes shared with cafm-store (single source of truth here).
-export const STORAGE_KEY = "cafm-demo-data-v24";
-export const PENDING_KEY = "cafm-demo-pending-v1";
-// v2 baselines keep only `{ revision }` metadata; v1 baselines duplicated the whole state
-// snapshot per site and pushed multi-site setups over Chrome's 5 MB localStorage quota.
-export const BASE_KEY = "cafm-demo-base-v2";
+export { STORAGE_KEY, PENDING_KEY, BASE_KEY, stateStorageKeys } from "./portal-cache-legacy";
 
-export function stateStorageKeys(site: string): string[] {
-  return [`${STORAGE_KEY}:${site}`, `${PENDING_KEY}:${site}`, `${BASE_KEY}:${site}`];
-}
+const reloading = new Set<string>();
+export const isReloading = (site: string) => reloading.has(site);
 
 const RELOAD_EPOCH_KEY = (site: string) => `cafm-reload-epoch:${site}`;
 const RESYNC_NOTICE_KEY = (site: string) => `cafm-resync-notice:${site}`;
@@ -70,19 +65,30 @@ export function maintenanceMessage(control: SyncControlInfo): string {
  * the browser has not seen yet triggers the V93 flow once per epoch: remember
  * the epoch, leave a one-time notice, drop the local draft keys and reload.
  */
-export function applySyncControlEnvelope(site: string, control: SyncControlInfo): void {
-  if (typeof window === "undefined") return;
-  let seen = 0;
-  try { seen = Number(window.localStorage.getItem(RELOAD_EPOCH_KEY(site)) ?? "0") || 0; } catch { /* storage unavailable */ }
-  // "reload" mode always arrives with a bumped epoch, so the epoch check alone
-  // gives exactly one reload per epoch per browser.
+export async function applySyncControlEnvelope(site: string, control: SyncControlInfo): Promise<void> {
+  if (typeof window === "undefined" || !control.reloadEpoch) return;
+  if (isReloading(site)) throw new Error("Administrator reload in progress.");
+  const key = RELOAD_EPOCH_KEY(site);
+  let seen = cachedReloadEpoch(site);
+  try { seen = Math.max(seen, Number(window.localStorage.getItem(key)) || 0); }
+  catch { /* The IndexedDB stamp also tracks completed reloads. */ }
   if (control.reloadEpoch <= seen) return;
+  reloading.add(site);
   try {
-    window.localStorage.setItem(RELOAD_EPOCH_KEY(site), String(control.reloadEpoch));
-    if (control.message) window.localStorage.setItem(RESYNC_NOTICE_KEY(site), control.message);
-    for (const key of stateStorageKeys(site)) window.localStorage.removeItem(key);
-  } catch { /* storage unavailable: the reload still re-hydrates from the server */ }
+    await clearPortalCache(site, control.reloadEpoch);
+    try { window.localStorage.setItem(key, String(control.reloadEpoch)); }
+    catch (error) { if (cachedReloadEpoch(site) < control.reloadEpoch) throw error; }
+    if (control.message) {
+      try { window.localStorage.setItem(RESYNC_NOTICE_KEY(site), control.message); }
+      catch { /* The notice is optional. */ }
+    }
+  } catch (error) {
+    reloading.delete(site);
+    throw error;
+  }
   window.location.reload();
+  // Never apply the response, or push a recovered draft during navigation.
+  throw new Error("Administrator reload in progress.");
 }
 
 /** One-time banner text left by the reload flow, cleared on read. */

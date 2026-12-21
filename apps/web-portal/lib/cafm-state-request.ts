@@ -52,7 +52,7 @@ export async function stateRequest(site: SiteId, person: string, method: "GET" |
   const syncControl = parseSyncControl(envelope.syncControl);
   if (syncControl) {
     setSyncControl(site, syncControl);
-    applySyncControlEnvelope(site, syncControl);
+    await applySyncControlEnvelope(site, syncControl);
   }
   return { revision: result.revision, state: result.state, unchanged: envelope.unchanged === true, delta: envelope.delta as StateDelta | undefined, bytes: text.length, syncControl: syncControl as SyncControlInfo | null };
 }

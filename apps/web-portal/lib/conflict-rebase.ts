@@ -107,7 +107,7 @@ export async function rebaseAfterConflict(args: {
 export async function applyConflictRebase(args: {
   site: SiteId;
   person: string;
-  active: boolean;
+  stillCurrent: () => boolean;
   revision: MutableRefObject<number>;
   knownRevision: MutableRefObject<boolean>;
   current: MutableRefObject<DemoData>;
@@ -116,10 +116,7 @@ export async function applyConflictRebase(args: {
   dirtyFields: MutableRefObject<Set<string>>;
   hasUnsaved: MutableRefObject<boolean>;
   pendingActor: MutableRefObject<string | null>;
-  pendingKey: string;
-  baseKey: string;
-  setData: (data: DemoData) => void;
-  safeStorageSet: (key: string, value: string) => boolean;
+  publish: (data: DemoData) => void;
   normalize: (state: DemoData, site: SiteId) => DemoData;
 }): Promise<void> {
   const a = args;
@@ -131,19 +128,17 @@ export async function applyConflictRebase(args: {
     });
     // V137: rebaseAfterConflict never returns null (it throws on failure, caught
     // by the loud warn below); the rebased result is always applied here.
+    if (!a.stillCurrent()) return;
     a.revision.current = rebased.revision;
     a.acknowledged.current = JSON.stringify(rebased.server);
-    a.current.current = rebased.state;
-    if (a.active) a.setData(rebased.state);
     if (rebased.alreadyOnServer && a.hasUnsaved.current) {
       a.hasUnsaved.current = false;
       a.pendingActor.current = null;
       a.dirtyFields.current.clear();
       a.dirtyWrIds.current.clear();
-      window.localStorage.removeItem(a.pendingKey);
       syncLog("info", "pending changes already on the server; cleared without re-saving", { site: a.site, revision: rebased.revision, actor: a.person });
     }
-    a.safeStorageSet(a.baseKey, JSON.stringify({ revision: a.revision.current }));
+    a.publish(rebased.state);
   } catch (rebaseError) {
     // V134.1 (Section 183 hotfix): fail LOUD, never silently loop at the old base -
     // the merge itself can no longer throw (V134 semantics), so this is a re-read

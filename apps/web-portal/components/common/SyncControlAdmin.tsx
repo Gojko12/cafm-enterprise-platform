@@ -9,6 +9,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { PLATFORM_SITE_IDS, SITE_LABELS } from "@cafm/shared-schema";
 import { apiAuthHeaders } from "@/lib/api-auth";
 import { useSiteContext } from "@/lib/contexts/SiteContext";
+import { PortalCacheStatus } from "./PortalCacheStatus";
 
 const GLOBAL = "*";
 type Mode = "normal" | "readonly" | "reload";
@@ -134,6 +135,7 @@ export function SyncControlAdmin() {
           </button>
         </div>
       </div>
+      <PortalCacheStatus key={selected} scope={selected} />
       <div className="rounded border p-3">
         <h2 className="text-sm font-bold">Stored control records</h2>
         {records.length === 0 && <p className="text-sm text-gray-600">No records yet - all sites run in normal mode.</p>}

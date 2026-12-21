@@ -1797,3 +1797,9 @@ Web-portal only; mobile stays V52 (diff empty); shared-schema untouched; no SQL;
 - PersonPermissionExceptions: new "Preventive Maintenance content" section, 18 deny-only two-state keys (346 -> 380), saved with updatedBy/updatedAt.
 
 Rehearsals: R138-R143 38/38 (views, all 8 tab keys, edit denial incl. write-guard + store untouched, precedence, exceptions UI persist, grep gates). Regression: V147 25/25, V148 35/35, V151 R106 4/4 + R107/R108 9/9 live, V152 28/28, V153 24/24, V154 30/30, V155 21/21, battery A-E + clean PASS, health + typecheck + build-cloud PASS, CRLF intact. Honest limits: client-side only until V173 identity; sync token still returns full site state; mobile unaffected at V52; details-tab installation flag bypasses updateWorkRequest so it is gated at the prop. PLATFORM_VERSION V156.
+
+V157 Section 206 IndexedDB site cache for the web portal (21-12-2026).
+
+The portal moves per-site snapshots, revisions and draft metadata to IndexedDB with verified migration, ordered writes, stale-tab protection and site-scoped discard. Sync Control can inspect local JSON sizes and pending status on demand. Mobile stays at V52. The shared schema, server API and database are unchanged.
+
+Local verification passed 28/28 storage tests and 15/15 integration scenarios in each of Chrome 159 and Edge 159 using a simulated server. Code health, typecheck and the cloud build passed. Verification on the affected laptops is still pending.
